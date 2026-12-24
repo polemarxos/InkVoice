@@ -203,9 +203,50 @@ Public Class Actor
                 Using r = _dec.Run(feed) : wave = r.First().AsTensor(Of Single)().ToArray() : End Using
             End If
             Sound_ += clock.Elapsed.TotalSeconds
+            Weigh(clock.Elapsed.TotalSeconds / (said * PerToken / CDbl(Rate)), tokens.Length)
             Return Voice.Trim(wave, Math.Min(wave.Length, If(spoken.Count > said, said * PerToken, wave.Length)), Rate)
         End SyncLock
     End Function
+
+    ' The sound part is thousands of small steps, and not every card is faster at that than the processor. When the card is
+    ' not clearly fast, the processor gets the next lines too, and the faster of the two keeps the work.
+    Private ReadOnly _sizes As New HashSet(Of Integer)
+    Private ReadOnly _cardTimes, _cpuTimes As New List(Of Double)
+    Private _other As Task(Of InferenceSession), _aside As InferenceSession
+    Private _settled As Boolean
+
+    Private Sub Weigh(perSecond As Double, size As Integer)
+        If _settled OrElse _gpu Is Nothing Then Return
+        If _decGpu Then
+            ' the first time with a size includes the preparation for it
+            If Not _sizes.Add(size) Then _cardTimes.Add(perSecond)
+            If _other Is Nothing Then
+                If _cardTimes.Count < 5 Then Return
+                If _cardTimes.Average() < 0.15 Then _settled = True Else _other = Task.Run(Function() Open("conditional_decoder", False))
+            ElseIf _other.IsCompletedSuccessfully Then
+                _aside = _dec
+                _dec = _other.Result
+                _decGpu = False
+            ElseIf _other.IsCompleted Then
+                _settled = True
+            End If
+        ElseIf _aside IsNot Nothing Then
+            _cpuTimes.Add(perSecond)
+            If _cpuTimes.Count < 4 Then Return
+            Dim card = _cardTimes.Average(), cpu = _cpuTimes.Average()
+            Log.Write($"Sound part, seconds of work for a second of sound: card {card:0.00}, processor {cpu:0.00}")
+            Dim loser = _dec
+            If card < cpu Then
+                _dec = _aside
+                _decGpu = True
+            Else
+                loser = _aside
+            End If
+            loser.Dispose()
+            _aside = Nothing
+            _settled = True
+        End If
+    End Sub
 
     ''' <summary>The sound token of silence, and how many samples a token is.</summary>
     Private Const Quiet As Long = 4254, PerToken As Integer = 960
@@ -421,6 +462,8 @@ Public Class Actor
                                End Sub)
             End If
             _runner?.Dispose() : _runner = Nothing
+            _aside?.Dispose() : _aside = Nothing
+            If _other IsNot Nothing AndAlso Not _settled AndAlso Not (_other.IsCompletedSuccessfully AndAlso _dec Is _other.Result) Then _other.ContinueWith(Sub(t) If t.Status = TaskStatus.RanToCompletion Then t.Result.Dispose())
             _enc?.Dispose() : _lm?.Dispose() : _dec?.Dispose() : _cpu.Dispose()
             _enc = Nothing : _lm = Nothing : _dec = Nothing
         End SyncLock
@@ -454,7 +497,7 @@ Public Class CardRunner
         _allCos = Angles(weights, Cosines)
         _allSin = Angles(weights, Sines)
         Dim past = model.InputNames.Where(Function(s) s.StartsWith("past")).OrderBy(Function(s) s).ToList()
-        Using info As New OrtMemoryInfo("DML", OrtAllocatorType.DeviceAllocator, 0, OrtMemType.Default)
+        Using info As New OrtMemoryInfo(If(Gpu.OnProcessor, "Cpu", "DML"), OrtAllocatorType.DeviceAllocator, 0, OrtMemType.Default)
             _allocator = New OrtAllocator(model, info)
         End Using
         Dim given As New Dictionary(Of String, OrtValue) From {

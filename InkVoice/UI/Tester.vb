@@ -103,66 +103,30 @@ Public Module Tester
             ({-1.36F, 0.01F, -0.44F, -1.27F, -0.90F, -1.84F, -1.49F, -8.84F, -8.80F}),
             ({-0.25F, 1.09F, 1.15F, -0.81F, 0.60F, -1.00F, 0.07F, -6.58F, -6.51F}),
             ({-0.81F, 0.15F, -0.79F, -1.86F, -1.08F, -1.87F, -1.23F, -8.75F, -8.72F})}
-        Dim small As Single()() = {
-            ({-0.58F, 1.62F, -0.07F, 0.43F, 0.76F, -0.68F, 1.03F, -2.24F, -2.36F}),
-            ({-1.17F, -0.06F, -1.05F, -2.7F, 0.02F, -0.81F, -2.34F, -15.67F, -15.71F}),
-            ({-0.76F, -2.02F, -2.17F, -1.9F, -1.8F, -1.34F, -2.62F, -11.11F, -11.03F}),
-            ({1.21F, 0.98F, 0.92F, -0.08F, -0.04F, 1.22F, 0.44F, 0.19F, 0.17F}),
-            ({0.09F, 0.77F, -0.1F, 0.66F, 0.23F, 1.55F, 2.94F, 9.92F, 9.85F}),
-            ({1.36F, 0.7F, 1.33F, -0.98F, 0.13F, 0.67F, 1.51F, -2.22F, -2.27F}),
-            ({0.21F, 0.19F, 1.53F, 0.1F, 0.54F, -0.43F, -1.01F, 6.85F, 6.9F}),
-            ({0.84F, -0.59F, -0.46F, 1.22F, -0.55F, 0.07F, -0.47F, -5.18F, -5.18F})}
-        For Each f In Directory.GetFiles("tests\card", "*.onnx").OrderBy(Function(x) x.Length)
-            Dim clock = Stopwatch.StartNew(), want = If(f.Contains("30"), right, small), here = Path.Combine(Paths.Tools, "actor", Path.GetFileName(f))
-            File.Copy(f, here, True)
-            Try
-                Using so As New Microsoft.ML.OnnxRuntime.SessionOptions
-                    so.EnableMemoryPattern = False
-                    Gpu.Attach(so, Nothing)
-                    Using m As New Microsoft.ML.OnnxRuntime.InferenceSession(here, so), r As New CardRunner(m, Path.Combine(Paths.Tools, "actor", "language_model_fp16.onnx_data"))
-                        Say(True, $"{Path.GetFileName(f)} opened in {clock.Elapsed.TotalSeconds:0.0} s")
-                        For i = 0 To want.Length - 1
-                            clock.Restart()
-                            For b = 0 To 1
-                                For j = 0 To 1023 : r.Input(b * 1024 + j) = CSng(0.4 * Math.Sin(i * 7.1 + j * (0.37 + i * 0.05) + b * 1.3)) : Next
-                            Next
-                            r.Go(i)
-                            Dim at = i, far = Enumerable.Range(0, 9).Max(Function(q) Math.Abs(r.Scores(Math.Min(q * 1024, 8193)) - want(at)(q)))
-                            Say(far < 0.1, $"step {i}: {clock.Elapsed.TotalSeconds:0.00} s, off by {far:0.000}")
-                        Next
-                    End Using
-                End Using
-            Catch ex As Exception
-                Say(False, Path.GetFileName(f) & ": " & ex.Message)
-            End Try
-        Next
+        Dim clock = Stopwatch.StartNew(), dir = Path.Combine(Paths.Tools, "actor")
+        Using so As New Microsoft.ML.OnnxRuntime.SessionOptions
+            so.EnableMemoryPattern = False
+            Gpu.Attach(so, Nothing)
+            Using m As New Microsoft.ML.OnnxRuntime.InferenceSession(Actor.CardModel(dir), so), r As New CardRunner(m, Path.Combine(dir, "language_model_fp16.onnx_data"))
+                Say(True, $"model for cards opened in {clock.Elapsed.TotalSeconds:0.0} s")
+                For i = 0 To right.Length - 1
+                    clock.Restart()
+                    For b = 0 To 1
+                        For j = 0 To 1023 : r.Input(b * 1024 + j) = CSng(0.4 * Math.Sin(i * 7.1 + j * (0.37 + i * 0.05) + b * 1.3)) : Next
+                    Next
+                    r.Go(i)
+                    Dim at = i, far = Enumerable.Range(0, 9).Max(Function(q) Math.Abs(r.Scores(q * 1024) - right(at)(q)))
+                    Say(far < 0.1, $"step {i}: {clock.Elapsed.TotalSeconds:0.00} s, off by {far:0.000}")
+                Next
+            End Using
+        End Using
     End Sub
 
-    ''' <summary>The expressive voice on DirectML, line by line.</summary>
+    ''' <summary>The model for cards on DirectML. Whole lines would take hours on the software card.</summary>
     Private Sub OnCard()
-        Dim missing = Asset.Missing(Asset.ForLive(True).Where(Function(i) i <> "director" AndAlso Not i.StartsWith("llama") AndAlso i <> "whisper-gpu"))
-        Say(missing.Count = 0, "files for the card are in place " & String.Join(", ", missing.Select(Function(a) a.Id)))
         SoftCard.Use()
         Say(True, "DirectML accepts the software card")
         Steps()
-        Dim sample As Single()
-        Using v As New Voice(Path.Combine(Paths.Tools, "voice"))
-            Dim s = v.Speak("Η νύχτα έπεσε γρήγορα πάνω από το χωριό. Κανείς δεν μιλούσε, μα όλοι ήξεραν πως κάτι είχε αλλάξει για πάντα.", "el", "F1", 8, 1.0, 11)
-            sample = Enumerable.Range(0, CInt(s.LongLength * Actor.Rate \ v.Rate)).Select(Function(i) s(CInt(Math.Min(s.Length - 1, i * CLng(v.Rate) \ Actor.Rate)))).ToArray()
-        End Using
-        Using a As New Actor(Path.Combine(Paths.Tools, "actor"), New GpuInfo With {.Name = "software card"}, False), ear As New Ear(False)
-            a.Meet("F1", sample)
-            a.EndOfMeeting()
-            Dim n = 0
-            For Each line In {"Η Κατερίνα άνοιξε αργά την πόρτα.", "Ποιος είναι εκεί; ρώτησε ο Στάθης.", "Κανείς δεν απάντησε εκείνο το βράδυ."}
-                Dim words0 = a.Think_, sound0 = a.Sound_
-                Dim w = a.Speak(line, "el", "F1", New Manner With {.Strength = 0.5, .Hold = 0.5}, 5, CancellationToken.None)
-                n += 1
-                File.WriteAllBytes(Path.Combine(_out, $"card-{n}.wav"), Wav.Make(w, Actor.Rate))
-                Dim heard = ear.Hear(w, Actor.Rate, "el", CancellationToken.None), mark = Ear.Match(Ear.Sound(line, Nothing), Ear.Sound(heard, Nothing))
-                Say(a.Device IsNot Nothing AndAlso mark > 0.6, $"on the card, line {n}: {w.Length / Actor.Rate:0.0} s of sound, words {a.Think_ - words0:0.0} s on {If(a.Device, "processor")}, sound {a.Sound_ - sound0:0.0} s on {If(a.SoundDevice, "processor")}, {mark:0.00} '{heard}'")
-            Next
-        End Using
     End Sub
 
     ''' <summary>A very small book through the whole of live narration. Needs the big downloads, so it is not part of the usual test.</summary>

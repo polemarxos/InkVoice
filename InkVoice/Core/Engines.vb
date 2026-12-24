@@ -40,7 +40,11 @@ Public Module Gpu
     ''' <summary>For tests on computers without a card: puts Windows' own software card in place of a real one.</summary>
     Public Property Stand As Action(Of Microsoft.ML.OnnxRuntime.SessionOptions)
 
+    ''' <summary>For tests: the memory of a "card" that is the processor.</summary>
+    Public Property OnProcessor As Boolean
+
     Public Sub Attach(options As Microsoft.ML.OnnxRuntime.SessionOptions, card As GpuInfo)
+        If OnProcessor Then Return
         If Stand IsNot Nothing Then Stand.Invoke(options) Else options.AppendExecutionProvider_DML(card.Index)
     End Sub
 
