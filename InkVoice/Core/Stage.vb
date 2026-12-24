@@ -133,6 +133,12 @@ Public Class Stage
         End Try
     End Function
 
+    ''' <summary>Faster than anyone reads a book aloud; an angry or frightened line may be.</summary>
+    Public Shared Function Rushed(p As Piece, seconds As Double) As Boolean
+        Dim letters = p.Text.Where(Function(c) Char.IsLetter(c)).Count()
+        Return letters > 15 AndAlso If(p.How.Style, "").Contains("slow") AndAlso letters / seconds > 17
+    End Function
+
     Private Function Sample(id As String, text As String) As Single()
         If OwnVoices.Exists(id) Then Return OwnSample(id)
         Dim base = If(Voice.Ids.Contains(id), id, "F1")
@@ -178,6 +184,7 @@ Public Class Stage
             If s.Length > 0 AndAlso seconds < 3 + p.Text.Length * 0.16 Then
                 If _ear Is Nothing Then Return Louder(s, p.Gain)
                 mark = Ear.Match(wanted, Ear.Sound(_ear.Hear(s, Actor.Rate, _lang, ct), _greek))
+                If Rushed(p, seconds) Then mark -= 0.09
             End If
             If mark > bestMark Then bestMark = mark : best = s
             If mark >= Good Then Exit For

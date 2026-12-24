@@ -99,6 +99,21 @@ Public Class GreekTests
         Assert.Equal("ΤΟ ΝΗΣΙ ΚΑΙ Η ΘΑΛΑΣΣΑ", Greek.FixMixed("TO ΝΗΣΙ KAI H ΘΑΛΑΣΣΑ"))
     End Sub
 
+    <Fact>
+    Public Sub Manner_and_pace_of_a_line()
+        For Each m In Moods.All
+            For l = 1 To 5
+                For Each speech In {True, False}
+                    Dim s = Moods.Manner(New Act With {.Text = "x", .Mood = m.Id, .Level = l, .Speech = speech}).Style
+                    Assert.Matches("^[a-z, ]{4,60}$", s)
+                Next
+            Next
+        Next
+        Dim p As New Piece With {.Text = "Πώς σου φαίνεται το καινούργιο δωμάτιο;", .How = New Manner With {.Style = Moods.Plain}}
+        Assert.True(Stage.Rushed(p, 1.8))
+        Assert.False(Stage.Rushed(p, 2.3))
+    End Sub
+
     <Theory>
     <InlineData("Htav ευρύχωρο xa σκιερό.", "Ήταν ευρύχωρο και σκιερό.")>
     <InlineData("Htav ο Τζος.", "Ήταν ο Τζος.")>

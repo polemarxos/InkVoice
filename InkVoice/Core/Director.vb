@@ -147,7 +147,7 @@ Public Module Moods
             Case "αγωνία" : s = If(a.Speech, "worried, slow pace", "suspenseful storyteller, slow pace")
             Case "τρυφερότητα" : s = If(a.Speech, "tender, gentle, slow pace", "warm storyteller, slow pace")
             Case "έκπληξη" : s = If(a.Speech, "surprised, amazed, slow pace", "surprised storyteller, slow pace")
-            Case Else : s = If(a.Speech, "natural, relaxed, slow pace", Plain)
+            Case Else : s = If(a.Speech, "calm, relaxed, slow pace", Plain)
         End Select
         Return New Manner With {.Style = If(soft AndAlso Not s.Contains("quiet"), s & ", soft voice", s), .Guide = 2}
     End Function
