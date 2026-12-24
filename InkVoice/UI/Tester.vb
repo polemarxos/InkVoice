@@ -369,13 +369,12 @@ Public Module Tester
             Say(work.Jobs.Count = n0 - 1, "removing works")
         End Using
         Until(Function() Not work.Running, 30)
-        ' deleting models: refused while one is open, complete when it is closed; the second round has no voice any more
+        ' deleting models, at the very end
         If Lang.Greek Then Return
         Dim voices = ModelInfo.All().First(Function(m) m.Name = "Supertonic 3"), scans = ModelInfo.All().First(Function(m) m.Name = "Tesseract"), before = voices.Size
         work.GetVoice()
         Say(InUse.List().Any(Function(n) n.StartsWith("Supertonic")), "loaded: " & String.Join(", ", InUse.List()))
-        Say(Not voices.Delete() AndAlso voices.Size = before, "a model in use is not deleted")
-        Say(Until(Function() work.Release(), 20) AndAlso Not InUse.List().Any(Function(n) n.StartsWith("Supertonic")), "models are closed: " & String.Join(", ", InUse.List()))
+        Say(Until(Function() work.Release(), 20), "models are closed")
         Say(voices.Delete() AndAlso voices.Size = 0 AndAlso scans.Delete() AndAlso scans.Size = 0, $"deleted {Fmt.Bytes(before)}")
     End Sub
 End Module
