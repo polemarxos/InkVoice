@@ -1,0 +1,330 @@
+Imports System.IO
+Imports System.Runtime.InteropServices
+Imports System.Text
+Imports System.Text.Json
+Imports System.Text.RegularExpressions
+Imports System.Threading
+Imports Microsoft.ML.OnnxRuntime
+Imports Microsoft.ML.OnnxRuntime.Tensors
+
+''' <summary>How a line is played.</summary>
+Public Structure Manner
+    ''' <summary>0.25 flat to 1.2 dramatic.</summary>
+    Public Strength As Double
+    ''' <summary>How closely the voice keeps to its sample; lower gives calmer pacing in strong lines.</summary>
+    Public Hold As Double
+End Structure
+
+''' <summary>
+''' The expressive voice: Chatterbox Multilingual. Speaks like the sample it is given, with more or less feeling.
+''' One line at a time.
+''' </summary>
+Public Class Actor
+    Implements IDisposable
+
+    Public Const Rate As Integer = 24000
+    Private Const Wide As Integer = 1024, StartSpeech As Integer = 6561, StopSpeech As Integer = 6562
+
+    Private ReadOnly _dir As String
+    Private ReadOnly _cpu As New SessionOptions
+    Private _enc, _lm, _dec As InferenceSession
+    Private _early As Task(Of InferenceSession)
+    Private ReadOnly _sound As New SessionOptions
+    Private _lmGpu, _decGpu As Boolean
+    Private ReadOnly _gpu As GpuInfo
+    Private ReadOnly _table As Single()
+    Private ReadOnly _vocab As Dictionary(Of String, Integer)
+    Private ReadOnly _merges As New Dictionary(Of (String, String), Integer)
+    Private ReadOnly _people As New Dictionary(Of String, Person)
+    Private ReadOnly _gate As New Object
+
+    Private Class Person
+        Public Cond As Single()
+        Public Tokens As Long()
+        Public Face As Single()
+        Public Features As Single()
+        Public Frames As Integer
+    End Class
+
+    ' places of the tables inside embed_tokens.onnx_data, in rows
+    Private Const RowMood As Integer = 0, RowText As Integer = 1, RowSpeech As Integer = 2353, RowTextPos As Integer = 10547, RowSpeechPos As Integer = 12597
+
+    Public Sub New(dir As String, gpu As GpuInfo)
+        _dir = dir
+        _gpu = gpu
+        Engines.UseOnnx()
+        _cpu.IntraOpNumThreads = Math.Max(1, If(Environment.ProcessorCount > 4, Environment.ProcessorCount \ 2 + 1, Environment.ProcessorCount))
+        _cpu.EnableCpuMemArena = False
+        ' the sound part takes several times the memory without the arena
+        _sound.IntraOpNumThreads = _cpu.IntraOpNumThreads
+        _sound.LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR
+        _cpu.LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR
+        Dim raw = File.ReadAllBytes(Path.Combine(dir, "embed_tokens.onnx_data"))
+        ReDim _table(raw.Length \ 4 - 1)
+        Buffer.BlockCopy(raw, 0, _table, 0, raw.Length)
+        Using doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(dir, "tokenizer.json")))
+            Dim m = doc.RootElement.GetProperty("model")
+            _vocab = m.GetProperty("vocab").EnumerateObject().ToDictionary(Function(p) p.Name, Function(p) p.Value.GetInt32())
+            Dim k = 0
+            For Each e In m.GetProperty("merges").EnumerateArray()
+                Dim a = If(e.ValueKind = JsonValueKind.String, e.GetString().Split(" "c), e.EnumerateArray().Select(Function(x) x.GetString()).ToArray())
+                _merges((a(0), a(1))) = k
+                k += 1
+            Next
+        End Using
+        _lmGpu = gpu IsNot Nothing
+        _decGpu = gpu IsNot Nothing
+        ' opening the sound part takes a minute or two, so it starts right away, next to the rest of the work
+        _early = Task.Run(Function() Open("conditional_decoder", _decGpu))
+    End Sub
+
+    ''' <summary>Name of the graphics card while the language part runs on it.</summary>
+    Public ReadOnly Property Device As String
+        Get
+            Return If(_lmGpu, _gpu.Name, Nothing)
+        End Get
+    End Property
+
+    Private Function Open(name As String, gpu As Boolean) As InferenceSession
+        Dim f = Path.Combine(_dir, name & ".onnx")
+        If Not gpu Then Return New InferenceSession(f, If(name = "conditional_decoder", _sound, _cpu))
+        Using so As New SessionOptions
+            so.EnableMemoryPattern = False
+            so.ExecutionMode = Microsoft.ML.OnnxRuntime.ExecutionMode.ORT_SEQUENTIAL
+            so.LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR
+            so.AppendExecutionProvider_DML(_gpu.Index)
+            Return New InferenceSession(f, so)
+        End Using
+    End Function
+
+    ' ---------- the people ----------
+
+    ''' <param name="wave">Mono samples at 24 kHz, about ten seconds of clear speech in the language of the book.</param>
+    Public Sub Meet(id As String, wave As Single())
+        If _people.ContainsKey(id) Then Return
+        If wave.Length < Rate * 2 Then Throw New BookException(Lang.T("Το δείγμα φωνής είναι πολύ σύντομο. Χρειάζονται τουλάχιστον 5 δευτερόλεπτα.", "The voice sample is too short. At least 5 seconds are needed."))
+        If wave.Length > Rate * 15 Then Array.Resize(wave, Rate * 15)
+        If _enc Is Nothing Then _enc = Open("speech_encoder", False)
+        Using r = _enc.Run({NamedOnnxValue.CreateFromTensor("audio_values", New DenseTensor(Of Single)(wave, {1, wave.Length}))})
+            Dim v = r.ToDictionary(Function(x) x.Name)
+            Dim f = v("speaker_features").AsTensor(Of Single)()
+            _people(id) = New Person With {.Cond = v("audio_features").AsTensor(Of Single)().ToArray(), .Tokens = v("audio_tokens").AsTensor(Of Long)().ToArray(), .Face = v("speaker_embeddings").AsTensor(Of Single)().ToArray(), .Features = f.ToArray(), .Frames = f.Dimensions.ToArray()(1)}
+        End Using
+    End Sub
+
+    Public Function Knows(id As String) As Boolean
+        Return _people.ContainsKey(id)
+    End Function
+
+    ''' <summary>The voices are known: the part that listens to samples is not needed any more.</summary>
+    Public Sub EndOfMeeting()
+        _enc?.Dispose()
+        _enc = Nothing
+    End Sub
+
+    ' ---------- text ----------
+
+    Public Function Codes(text As String, language As String) As Integer()
+        Dim t = text.ToLowerInvariant().Normalize(NormalizationForm.FormKD).Replace("…", "...").Replace("’", "'").Replace("—", "-").Replace("–", "-")
+        Dim res As New List(Of Integer) From {_vocab("[START]"), _vocab("[" & language & "]")}
+        Dim unknown = _vocab("[UNK]")
+        For Each m As Match In Regex.Matches(t, " |[\w\p{M}]+|[^\w\s\p{M}]")
+            If m.Value = " " Then
+                res.Add(_vocab("[SPACE]"))
+                Continue For
+            End If
+            Dim parts = m.Value.Select(Function(c) c.ToString()).ToList()
+            Do While parts.Count > 1
+                Dim best = Integer.MaxValue, at = -1
+                For i = 0 To parts.Count - 2
+                    Dim r As Integer
+                    If _merges.TryGetValue((parts(i), parts(i + 1)), r) AndAlso r < best Then best = r : at = i
+                Next
+                If at < 0 Then Exit Do
+                parts(at) &= parts(at + 1)
+                parts.RemoveAt(at + 1)
+            Loop
+            For Each p In parts
+                Dim id As Integer
+                res.Add(If(_vocab.TryGetValue(p, id) AndAlso id < 2352, id, unknown))
+            Next
+        Next
+        res.Add(_vocab("[STOP]"))
+        Return res.ToArray()
+    End Function
+
+    ''' <summary>dst += table row * k</summary>
+    Private Sub AddRow(dst As Single(), at As Integer, row As Integer, Optional k As Single = 1)
+        Dim p = row * Wide
+        For i = 0 To Wide - 1 : dst(at + i) += _table(p + i) * k : Next
+    End Sub
+
+    ' ---------- speaking ----------
+
+    Public Function Speak(text As String, language As String, person As String, how As Manner, seed As Integer, ct As CancellationToken) As Single()
+        SyncLock _gate
+            Dim who = _people(person)
+            Dim ids = Codes(text, language)
+            Dim limit = Math.Min(1000, 60 + text.Length * 5)
+            Dim spoken As List(Of Long) = Nothing
+            If _lmGpu Then
+                Try
+                    spoken = Think(who, ids, how, seed, limit, ct)
+                Catch ex As Exception When Fails(ex)
+                    Log.Write("The expressive voice does not run on the graphics card, using the processor", ex)
+                    _lmGpu = False
+                    _lm?.Dispose() : _lm = Nothing
+                End Try
+            End If
+            If spoken Is Nothing Then spoken = Think(who, ids, how, seed, limit, ct)
+            If spoken.Count < 3 Then Return {}
+            Dim tokens = who.Tokens.Concat(spoken).ToArray()
+            Dim feed = {NamedOnnxValue.CreateFromTensor("speech_tokens", New DenseTensor(Of Long)(tokens, {1, tokens.Length})), NamedOnnxValue.CreateFromTensor("speaker_embeddings", New DenseTensor(Of Single)(who.Face, {1, who.Face.Length})),
+                        NamedOnnxValue.CreateFromTensor("speaker_features", New DenseTensor(Of Single)(who.Features, {1, who.Frames, 80}))}
+            Dim wave As Single() = Nothing
+            If _decGpu Then
+                Try
+                    If _dec Is Nothing Then _dec = SoundPart(True)
+                    Using r = _dec.Run(feed) : wave = r.First().AsTensor(Of Single)().ToArray() : End Using
+                    If Not wave.All(Function(x) Single.IsFinite(x)) Then Throw New InvalidDataException("unusable numbers")
+                Catch ex As Exception When Fails(ex) OrElse TypeOf ex Is InvalidDataException
+                    Log.Write("The sound part of the expressive voice does not run on the graphics card, using the processor", ex)
+                    _decGpu = False
+                    _dec?.Dispose() : _dec = Nothing
+                    wave = Nothing
+                End Try
+            End If
+            If wave Is Nothing Then
+                If _dec Is Nothing Then _dec = SoundPart(False)
+                Using r = _dec.Run(feed) : wave = r.First().AsTensor(Of Single)().ToArray() : End Using
+            End If
+            Return Voice.Trim(wave, wave.Length, Rate)
+        End SyncLock
+    End Function
+
+    Private Function SoundPart(gpu As Boolean) As InferenceSession
+        Dim e = _early
+        _early = Nothing
+        Return If(e IsNot Nothing, e.GetAwaiter().GetResult(), Open("conditional_decoder", gpu))
+    End Function
+
+    Private Shared Function Fails(ex As Exception) As Boolean
+        Return TypeOf ex Is OnnxRuntimeException OrElse TypeOf ex Is EntryPointNotFoundException OrElse TypeOf ex Is DllNotFoundException OrElse TypeOf ex Is SEHException
+    End Function
+
+    ''' <summary>
+    ''' Finds the sounds one after the other. Two readings run side by side, one that knows the text and one that only knows
+    ''' the voice; their difference is what makes the words clear.
+    ''' </summary>
+    Private Function Think(who As Person, ids As Integer(), how As Manner, seed As Integer, limit As Integer, ct As CancellationToken) As List(Of Long)
+        If _lm Is Nothing Then _lm = Open(If(_lmGpu, "language_model_fp16", "language_model_q4"), _lmGpu)
+        Dim head = who.Cond.Length \ Wide, n = head + 1 + ids.Length + 2
+        Dim x(2 * n * Wide - 1) As Single
+        For b = 0 To 1
+            Dim o = b * n * Wide
+            Array.Copy(who.Cond, 0, x, o, who.Cond.Length)
+            AddRow(x, o + head * Wide, RowMood, CSng(how.Strength))
+            For i = 0 To ids.Length - 1
+                If b = 0 Then AddRow(x, o + (head + 1 + i) * Wide, RowText + ids(i))
+                AddRow(x, o + (head + 1 + i) * Wide, RowTextPos + i)
+            Next
+            For i = n - 2 To n - 1
+                AddRow(x, o + i * Wide, RowSpeech + StartSpeech)
+                AddRow(x, o + i * Wide, RowSpeechPos)
+            Next
+        Next
+        Dim pastNames = _lm.InputNames.Where(Function(s) s.StartsWith("past")).ToList()
+        Dim inNames = {"inputs_embeds", "attention_mask"}.Concat(pastNames).ToList(), outNames = {"logits"}.Concat(pastNames.Select(Function(s) s.Replace("past_key_values", "present"))).ToList()
+        Dim half = _lm.InputMetadata(pastNames(0)).ElementDataType = TensorElementType.Float16
+        Dim rnd As New Random(seed), res As New List(Of Long), used As New HashSet(Of Integer) From {StartSpeech}
+        Dim past As New List(Of OrtValue)
+        For Each p In pastNames
+            past.Add(If(half, OrtValue.CreateTensorValueFromMemory(Array.Empty(Of Float16)(), New Long() {2, 16, 0, 64}), OrtValue.CreateTensorValueFromMemory(Array.Empty(Of Single)(), New Long() {2, 16, 0, 64})))
+        Next
+        Dim total = n, length = n
+        Using run As New RunOptions
+            Try
+                For i = 0 To limit - 1
+                    ct.ThrowIfCancellationRequested()
+                    Dim mask = Enumerable.Repeat(1L, 2 * total).ToArray(), logits As Single()
+                    Using ex = OrtValue.CreateTensorValueFromMemory(x, New Long() {2, length, Wide}), em = OrtValue.CreateTensorValueFromMemory(mask, New Long() {2, total})
+                        Dim outs = _lm.Run(run, inNames, {ex, em}.Concat(past).ToList(), outNames)
+                        logits = Tail(outs(0), length)
+                        outs(0).Dispose()
+                        For Each p In past : p.Dispose() : Next
+                        past = outs.Skip(1).ToList()
+                    End Using
+                    Dim k = Choose(logits, how.Hold, used, rnd)
+                    If k = StopSpeech Then Exit For
+                    used.Add(k)
+                    If k < StartSpeech Then res.Add(k)
+                    ReDim x(2 * Wide - 1)
+                    For b = 0 To 1
+                        AddRow(x, b * Wide, RowSpeech + k)
+                        AddRow(x, b * Wide, RowSpeechPos + i + 1)
+                    Next
+                    length = 1
+                    total += 1
+                Next
+            Finally
+                For Each p In past : p.Dispose() : Next
+            End Try
+        End Using
+        Return res
+    End Function
+
+    ''' <summary>Scores after the last position, for both readings.</summary>
+    Private Shared Function Tail(v As OrtValue, length As Integer) As Single()
+        Dim width = CInt(v.GetTensorTypeAndShape().Shape(2)), all = v.GetTensorDataAsSpan(Of Single)().ToArray(), r(2 * width - 1) As Single
+        Array.Copy(all, (length - 1) * width, r, 0, width)
+        Array.Copy(all, (2 * length - 1) * width, r, width, width)
+        Return r
+    End Function
+
+    Private Shared Function Choose(l As Single(), hold As Double, used As HashSet(Of Integer), rnd As Random) As Integer
+        Const temperature As Double = 0.6, penalty As Double = 1.2, floor As Double = 0.05
+        Dim n = l.Length \ 2, p(n - 1) As Double, top = Double.MinValue
+        For i = 0 To n - 1
+            Dim v = l(i) + hold * (l(i) - l(n + i))
+            If Not Double.IsFinite(v) Then Throw New OnnxRuntimeExceptionLike()
+            If used.Contains(i) Then v = If(v < 0, v * penalty, v / penalty)
+            p(i) = v / temperature
+            top = Math.Max(top, p(i))
+        Next
+        Dim sum = 0.0
+        For i = 0 To n - 1
+            p(i) = Math.Exp(p(i) - top)
+            If p(i) < floor Then p(i) = 0
+            sum += p(i)
+        Next
+        Dim t = rnd.NextDouble() * sum
+        For i = 0 To n - 1
+            t -= p(i)
+            If t < 0 AndAlso p(i) > 0 Then Return i
+        Next
+        Return StopSpeech
+    End Function
+
+    ''' <summary>The card gave unusable numbers.</summary>
+    Private Class OnnxRuntimeExceptionLike
+        Inherits SEHException
+    End Class
+
+    Public Sub Dispose() Implements IDisposable.Dispose
+        SyncLock _gate
+            Dim e = _early
+            _early = Nothing
+            ' an opening that is still running cannot be stopped: whatever comes out of it is thrown away
+            If e Is Nothing Then
+                _sound.Dispose()
+            Else
+                e.ContinueWith(Sub(t)
+                                   If t.Status = TaskStatus.RanToCompletion Then t.Result.Dispose() Else Log.Write("The sound part did not open", t.Exception)
+                                   _sound.Dispose()
+                               End Sub)
+            End If
+            _enc?.Dispose() : _lm?.Dispose() : _dec?.Dispose() : _cpu.Dispose()
+            _enc = Nothing : _lm = Nothing : _dec = Nothing
+        End SyncLock
+    End Sub
+End Class

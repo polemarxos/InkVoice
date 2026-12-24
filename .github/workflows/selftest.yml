@@ -1,0 +1,68 @@
+name: Self-test and screenshots
+
+# On a real Windows machine: starts InkVoice with --selftest, which downloads the voices, opens the test books,
+# makes audiobooks, opens every window and takes pictures.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ dev ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: selftest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  selftest:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Tests
+        run: dotnet test tests/InkVoice.Tests/InkVoice.Tests.vbproj -c Release
+      - name: Publish
+        run: >
+          dotnet publish InkVoice/InkVoice.vbproj -c Release -r win-x64
+          --self-contained true -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+          -p:DebugType=none -o publish
+      - name: Zip for trying it out
+        shell: pwsh
+        run: Compress-Archive -Path publish/* -DestinationPath InkVoice-win-x64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: InkVoice-test
+          path: InkVoice-win-x64.zip
+      - name: Larger screen for the pictures
+        shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Run
+        shell: pwsh
+        run: |
+          $out = Join-Path $pwd 'selftest'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $p = Start-Process publish\InkVoice.exe -ArgumentList @('--selftest', $out, (Join-Path $pwd 'tests\InkVoice.Tests\Data')) -PassThru
+          $null = $p.Handle
+          $done = $p.WaitForExit(4200000)
+          if (-not $done) { Stop-Process $p -Force }
+          Copy-Item publish\inkvoice.log $out -ErrorAction SilentlyContinue
+          Get-ChildItem publish -Recurse -File | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200
+          if (Test-Path "$out\selftest.txt") { Get-Content "$out\selftest.txt" -Encoding utf8 }
+          if (Test-Path "$out\inkvoice.log") { Get-Content "$out\inkvoice.log" -Encoding utf8 -Tail 40 }
+          if (-not $done) { throw 'did not finish' }
+          "exit code $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: selftest
+          path: |
+            selftest/*.png
+            selftest/*.txt
+            selftest/*.log
+            selftest/*.jpg
