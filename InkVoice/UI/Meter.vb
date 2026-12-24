@@ -33,12 +33,16 @@ Public Module Usage
         Using p = Process.GetCurrentProcess() : Return p.WorkingSet64 : End Using
     End Function
 
+    ''' <summary>For the pictures of the self-test.</summary>
+    Public Property Pretend As Long
+
     Private _query, _counter As IntPtr
     Private _of As String
     Private _broken As Boolean
 
     ''' <summary>Memory of the card that all programs use together, as the Task Manager shows it; -1 when Windows can't tell.</summary>
     Public Function Card(g As GpuInfo) As Long
+        If Pretend > 0 Then Return Pretend
         If _broken OrElse g Is Nothing Then Return -1
         Try
             Dim name = $"\GPU Adapter Memory(luid_0x{g.LuidHigh:X8}_0x{g.LuidLow:X8}_phys_0)\Dedicated Usage"
@@ -98,7 +102,7 @@ Public Class Meter
         Const Flags As TextFormatFlags = TextFormatFlags.NoPrefix Or TextFormatFlags.VerticalCenter Or TextFormatFlags.SingleLine Or TextFormatFlags.EndEllipsis Or TextFormatFlags.NoPadding
         Dim x = 0
         For Each p In _parts
-            Dim w = TextRenderer.MeasureText(p.Label, Font, Size.Empty, Flags).Width
+            Dim w = TextWidth(p.Label, Font)
             TextRenderer.DrawText(e.Graphics, p.Label, Font, New Rectangle(x, 0, w, Height), Theme.Dim_, Flags)
             x += w + Dip(8)
             If p.Share >= 0 Then
@@ -108,7 +112,7 @@ Public Class Meter
                 Theme.Fill(e.Graphics, New Rectangle(bar.X, bar.Y, full, bar.Height), Dip(3), If(p.Share > 0.92, Color.FromArgb(230, 120, 80), Theme.Accent))
                 x += bar.Width + Dip(8)
             End If
-            w = TextRenderer.MeasureText(p.Text, Font, Size.Empty, Flags).Width
+            w = TextWidth(p.Text, Font)
             TextRenderer.DrawText(e.Graphics, p.Text, Font, New Rectangle(x, 0, w, Height), Theme.Ink, Flags)
             x += w + Dip(22)
         Next

@@ -11,7 +11,7 @@ Public Class SettingsDialog
     Private ReadOnly _set As AppSettings
 
     Public Sub New(settings As AppSettings, Optional release As Func(Of Boolean) = Nothing)
-        MyBase.New(Lang.T("Ρυθμίσεις", "Settings"), 600, 578)
+        MyBase.New(Lang.T("Ρυθμίσεις", "Settings"), 600, 600)
         _set = settings
         Row(20, Lang.T("Συσκευή για τη φωνή", "Device for the voice"), _device)
         _device.Add("auto", Lang.T("Αυτόματα (κάρτα γραφικών, αν υπάρχει)", "Automatic (graphics card if there is one)"))
@@ -44,23 +44,23 @@ Public Class SettingsDialog
         _theme.Add("dark", Lang.T("Σκούρα", "Dark")) : _theme.Add("light", Lang.T("Φωτεινή", "Light"))
         _theme.Value = If(settings.Dark, "dark", "light")
         AddLabel(Lang.T("Χώρος στον δίσκο", "Disk space"), 24, 366, 200, 24, False, 9.5F, True)
-        Dim space = AddLabel(Used(), 24, 388, 552, 22, True, 9)
-        Dim models As New Btn(Lang.T("Μοντέλα", "Models"), "list") With {.Location = New Point(Dip(24), Dip(414))}
+        Dim space = AddLabel(Used(), 24, 392, 552, 22, True, 9)
+        Dim models As New Btn(Lang.T("Μοντέλα", "Models"), "list") With {.Location = New Point(Dip(24), Dip(422))}
         AddHandler models.Click, Sub()
                                      Using d As New ModelsDialog(release) : d.ShowDialog(Me) : End Using
                                      space.Text = Used()
                                  End Sub
-        Dim open As New Btn(Lang.T("Άνοιγμα φακέλου", "Open folder"), "folder") With {.Top = Dip(414)}
+        Dim open As New Btn(Lang.T("Άνοιγμα φακέλου", "Open folder"), "folder") With {.Top = Dip(422)}
         AddHandler open.Click, Sub() Shell_.Open(Paths.BaseDir)
-        Dim logBtn As New Btn(Lang.T("Αντιγραφή καταγραφής", "Copy the log"), "copy") With {.Top = Dip(414)}
+        Dim logBtn As New Btn(Lang.T("Αντιγραφή καταγραφής", "Copy the log"), "copy") With {.Top = Dip(422)}
         logBtn.Left = Dip(576) - logBtn.Width
         open.Left = logBtn.Left - Dip(8) - open.Width
         AddHandler logBtn.Click, Sub() CopyLog(logBtn)
         Body.Controls.Add(models)
         Body.Controls.Add(open)
         Body.Controls.Add(logBtn)
-        AddLabel("InkVoice " & GetType(SettingsDialog).Assembly.GetName().Version.ToString(3) & Lang.T(" · όλα γίνονται στον υπολογιστή σου", " · everything runs on your computer"), 24, 454, 552, 22, True, 9)
-        AddLabel(Lang.T("Φωνές: Supertonic 3 (Open RAIL-M), VoxCPM2 (Apache 2.0). Σκηνοθέτης: Gemma 4. OCR: Tesseract. Ήχος: FFmpeg.", "Voices: Supertonic 3 (Open RAIL-M), VoxCPM2 (Apache 2.0). Director: Gemma 4. OCR: Tesseract. Audio: FFmpeg."), 24, 476, 552, 36, True, 9)
+        AddLabel("InkVoice " & GetType(SettingsDialog).Assembly.GetName().Version.ToString(3) & Lang.T(" · όλα γίνονται στον υπολογιστή σου", " · everything runs on your computer"), 24, 472, 552, 22, True, 9)
+        AddLabel(Lang.T("Φωνές: Supertonic 3 (Open RAIL-M), VoxCPM2 (Apache 2.0). Σκηνοθέτης: Gemma 4. OCR: Tesseract. Ήχος: FFmpeg.", "Voices: Supertonic 3 (Open RAIL-M), VoxCPM2 (Apache 2.0). Director: Gemma 4. OCR: Tesseract. Audio: FFmpeg."), 24, 494, 552, 36, True, 9)
         AddButton(Lang.T("Αποθήκευση", "Save"), Look.Primary, DialogResult.OK)
         AddButton(Lang.T("Άκυρο", "Cancel"), Look.Normal, DialogResult.Cancel)
     End Sub

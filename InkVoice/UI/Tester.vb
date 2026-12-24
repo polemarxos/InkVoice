@@ -79,6 +79,7 @@ Public Module Tester
             Say(True, "finished")
             Return
         End If
+        Usage.Pretend = 6700L << 20
         For Each look In {(True, True), (False, False)}
             Theme.Dark = look.Item1
             Lang.Greek = look.Item2
@@ -102,7 +103,7 @@ Public Module Tester
                 If k = 1 Then so.EnableMemoryPattern = False : so.EnableProfiling = True : so.ProfileOutputPathPrefix = Path.Combine(_out, "card") : Gpu.Attach(so, Nothing)
                 clock.Restart()
                 Dim parts As New List(Of Microsoft.ML.OnnxRuntime.InferenceSession)
-                For Each p In Actor.Parts(k = 1)
+                For Each p In Actor.Parts(True)
                     clock.Restart()
                     parts.Add(New Microsoft.ML.OnnxRuntime.InferenceSession(Actor.StepModel(dir, p), so))
                     Say(True, $"{p} on the {names(k)} opened in {clock.Elapsed.TotalSeconds:0.0} s")

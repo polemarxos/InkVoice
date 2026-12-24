@@ -182,12 +182,14 @@ Public Class Actor
         SyncLock _gate
             If _gone Then Throw New OperationCanceledException()
             If _pump IsNot Nothing Then Return _pump
+            Dim clock = Stopwatch.StartNew()
             _pump = New Pump(New Stepper(Parts(_onCard).Select(Function(p)
                                                                     StepModel(_dir, p)
                                                                     Return Open(p, _onCard)
                                                                 End Function).ToArray(), If(_onCard, Lines, 1), If(_onCard, Stepper.CardTake, 0), _onCard))
             _shown?.Dispose()
             _shown = InUse.Add("VoxCPM2", _onCard)
+            Log.Write($"The expressive voice opened in {clock.Elapsed.TotalSeconds:0} s on {If(_onCard, _gpu.Name, "the processor")}, {If(_onCard, Lines, 1)} lines at a time")
             Return _pump
         End SyncLock
     End Function
@@ -469,7 +471,7 @@ Public Class Stepper
 
     ''' <summary>How many positions fit (sample, text and sounds of one line), and how many of them a card takes at once.</summary>
     Public Const Room As Integer = 512, CardTake As Integer = 8
-    Private Const Rounds As Integer = 9
+    Private Const Rounds As Integer = 6
     Private Const Wide As Integer = Actor.Wide, PatchSize As Integer = Actor.PatchSize, Angles As Integer = 128
     Public ReadOnly Lines As Integer
     Public ReadOnly Patches, Ends As Single()

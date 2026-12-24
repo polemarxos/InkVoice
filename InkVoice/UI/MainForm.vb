@@ -962,6 +962,7 @@ Public Class MainForm
     End Sub
 
     Private Function MeterCard() As GpuInfo
+        If Usage.Pretend > 0 Then Return New GpuInfo With {.Name = "test", .VramBytes = 16L << 30}
         Return If(Gpu.Choose(_set.Device), Gpu.Choose("auto"))
     End Function
 

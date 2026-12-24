@@ -1,13 +1,13 @@
 # Makes the fast form of VoxCPM2 for a graphics card, out of danyalmalik/VoxCPM2-ONNX-WebGPU:
 #   python card-model.py <folder with the .onnx files> <folder for the three files> half   (card-*, for graphics cards)
 #   python card-model.py <folder with the .onnx files> <folder for the three files> full   (cpu-*, for the processor)
-# Both work on several lines at once. card-sound finds the next patch of sound (local diffusion, 9 rounds),
+# Both work on several lines at once. card-sound finds the next patch of sound (local diffusion, 6 rounds),
 # card-patch turns it into a word for the language part, and card-words reads that word or up to
 # "take" positions of text or sample for the lines that are being prepared. All sizes are fixed ("lines" and "take" are set when the app
 # opens the file), because a card prepares itself anew for every new size. The weights stay in the original files.
 import sys,math,mmap,hashlib,numpy as np,onnx,onnxruntime as ort
 from onnx import helper as h,TensorProto as T,numpy_helper as nh
-SRC,OUT=sys.argv[1].rstrip('/')+'/',sys.argv[2]; ROOM,STEPS=512,int(sys.argv[4]) if len(sys.argv)>4 else 10; F=T.FLOAT
+SRC,OUT=sys.argv[1].rstrip('/')+'/',sys.argv[2]; ROOM,STEPS=512,int(sys.argv[4]) if len(sys.argv)>4 else 7; F=T.FLOAT
 HALF=len(sys.argv)>3 and sys.argv[3]=='half'; W=T.FLOAT16 if HALF else F
 ini,nodes={},[]; cnt=[0]
 def nm(p): cnt[0]+=1; return f"{p}_{cnt[0]}"
