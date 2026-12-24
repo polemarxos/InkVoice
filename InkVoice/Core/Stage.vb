@@ -111,7 +111,7 @@ Public Class Stage
     ''' <summary>Now and then a line in the log about where the time goes.</summary>
     Private Sub Note()
         If _lines <> 5 AndAlso _lines Mod 50 <> 0 Then Return
-        Log.Write($"Live narration after {_lines} lines: {_seconds:0} s of sound in {_whole.Elapsed.TotalSeconds:0} s; {_actor.Lines} at a time; words {_actor.Think_:0} s on {If(_actor.Device, "the processor")}, sound {_actor.Sound_:0} s on {If(_actor.SoundDevice, "the processor")}, listening {If(_ear?.Busy, 0):0} s; {_again} said again, average mark {_marks / _lines:0.00}, {_bad} by the plain voice")
+        Log.Write($"Live narration after {_lines} lines: {_seconds:0} s of sound in {_whole.Elapsed.TotalSeconds:0} s; {_actor.Lines} at a time; {_actor.Pace}; voice {_actor.Think_:0} s on {If(_actor.Device, "the processor")}, sound {_actor.Sound_:0} s on {If(_actor.SoundDevice, "the processor")}, listening {If(_ear?.Busy, 0):0} s; {_again} said again, average mark {_marks / _lines:0.00}, {_bad} by the plain voice")
     End Sub
 
     Public ReadOnly Property Device As String

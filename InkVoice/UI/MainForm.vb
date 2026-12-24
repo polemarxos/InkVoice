@@ -45,6 +45,7 @@ Public Class MainForm
     Private ReadOnly _bar As New Panel
     Private _fraction As Double
 
+    Private ReadOnly _meter As New Meter
     Private ReadOnly _tick As New System.Windows.Forms.Timer With {.Interval = 1200}
     Private ReadOnly _tips As New ToolTip
     Private _job As Job, _chapter As Chapter, _filling As Boolean, _dirty As Boolean
@@ -66,7 +67,7 @@ Public Class MainForm
         AllowDrop = True
         KeyPreview = True
         StartPosition = FormStartPosition.CenterScreen
-        MinimumSize = New Size(Dip(1080), Dip(700))
+        MinimumSize = New Size(Dip(1080), Dip(718))
         Dim area = Screen.PrimaryScreen.WorkingArea
         Size = New Size(Math.Min(area.Width, If(settings.WindowW > 0, settings.WindowW, Dip(1320))), Math.Min(area.Height, If(settings.WindowH > 0, settings.WindowH, Dip(840))))
         If settings.Maximized Then WindowState = FormWindowState.Maximized
@@ -202,6 +203,7 @@ Public Class MainForm
                                                                                                    _stop.Enabled = False
                                                                                                    _work.StopAll()
                                                                                                End Sub)
+        _foot.Controls.Add(_meter)
         _status = New Label With {.AutoSize = False, .AutoEllipsis = True, .UseMnemonic = False, .Font = Theme.F(10, True)}
         _detail = New Label With {.AutoSize = False, .AutoEllipsis = True, .UseMnemonic = False, .Font = Theme.F(9), .ForeColor = Theme.Dim_}
         _foot.Controls.Add(_status) : _foot.Controls.Add(_detail) : _foot.Controls.Add(_bar)
@@ -213,7 +215,11 @@ Public Class MainForm
         AddHandler _work.Changed, AddressOf WorkChanged
         AddHandler _work.Finished, AddressOf WorkFinished
         AddHandler _work.Directed, AddressOf WorkDirected
-        AddHandler _tick.Tick, Sub() Keep()
+        AddHandler _tick.Tick, Sub()
+                                   Keep()
+                                   If WindowState <> FormWindowState.Minimized Then _meter.Read(MeterCard())
+                               End Sub
+        _meter.Read(MeterCard())
         _tick.Start()
         FillBooks()
         ShowOptions()
@@ -263,7 +269,7 @@ Public Class MainForm
     Private Sub Arrange()
         If WindowState = FormWindowState.Minimized Then Return
         SuspendLayout()
-        Dim w = ClientSize.Width, h = ClientSize.Height, gap = Dip(1), topH = Dip(56), footH = Dip(76), leftW = Dip(320), rightW = Dip(296)
+        Dim w = ClientSize.Width, h = ClientSize.Height, gap = Dip(1), topH = Dip(56), footH = Dip(94), leftW = Dip(320), rightW = Dip(296)
         _top.SetBounds(0, 0, w, topH)
         _foot.SetBounds(0, h - footH, w, footH)
         Dim y = topH + gap, bodyH = h - footH - gap - y
@@ -322,7 +328,8 @@ Public Class MainForm
         Dim fr = Math.Min(_start.Left, _pause.Left) - Dip(24)
         _status.SetBounds(Dip(18), Dip(9), fr - Dip(18), Dip(24))
         _detail.SetBounds(Dip(18), Dip(34), fr - Dip(18), Dip(20))
-        _bar.SetBounds(Dip(18), Dip(58), fr - Dip(18), Dip(6))
+        _bar.SetBounds(Dip(18), Dip(57), fr - Dip(18), Dip(6))
+        _meter.SetBounds(Dip(18), Dip(68), w - Dip(36), Dip(20))
         ResumeLayout()
     End Sub
 
@@ -954,8 +961,15 @@ Public Class MainForm
         _set.Save()
     End Sub
 
+    Private Function MeterCard() As GpuInfo
+        Return If(Gpu.Choose(_set.Device), Gpu.Choose("auto"))
+    End Function
+
     Private Sub OpenSettings()
-        Using d As New SettingsDialog(_set)
+        Using d As New SettingsDialog(_set, Function()
+                                                       StopSound()
+                                                       Return _work.Release()
+                                                   End Function)
             If d.ShowDialog(Me) <> DialogResult.OK OrElse Not d.Apply() Then Return
         End Using
         Rebuild = True

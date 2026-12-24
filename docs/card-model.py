@@ -1,21 +1,32 @@
 # Makes the fast form of VoxCPM2 for a graphics card, out of danyalmalik/VoxCPM2-ONNX-WebGPU:
-#   python card-model.py <folder with the .onnx files> <folder for the three files>
+#   python card-model.py <folder with the .onnx files> <folder for the three files> half   (card-*, for graphics cards)
+#   python card-model.py <folder with the .onnx files> <folder for the three files> full   (cpu-*, for the processor)
 # Both work on several lines at once. card-sound finds the next patch of sound (local diffusion, 9 rounds),
 # card-patch turns it into a word for the language part, and card-words reads that word or up to
 # "take" positions of text or sample for the lines that are being prepared. All sizes are fixed ("lines" and "take" are set when the app
 # opens the file), because a card prepares itself anew for every new size. The weights stay in the original files.
 import sys,math,mmap,hashlib,numpy as np,onnx,onnxruntime as ort
 from onnx import helper as h,TensorProto as T,numpy_helper as nh
-SRC,OUT=sys.argv[1].rstrip('/')+'/',sys.argv[2]; ROOM,STEPS=512,10; F=T.FLOAT
+SRC,OUT=sys.argv[1].rstrip('/')+'/',sys.argv[2]; ROOM,STEPS=512,int(sys.argv[4]) if len(sys.argv)>4 else 10; F=T.FLOAT
+HALF=len(sys.argv)>3 and sys.argv[3]=='half'; W=T.FLOAT16 if HALF else F
 ini,nodes={},[]; cnt=[0]
 def nm(p): cnt[0]+=1; return f"{p}_{cnt[0]}"
 def N(op,ins,**a): o=nm(op); nodes.append(h.make_node(op,ins,[o],o,**a)); return o
-def C(v,t='f4'):
+def C(v,t='f4',full=False):
+    if HALF and t=='f4' and not full: t='f2'
     v=np.array(v,t); k='c_'+t+'_'+'_'.join(str(x) for x in v.shape)+'_'+(hashlib.sha1(v.tobytes()).hexdigest()[:16]); ini.setdefault(k,nh.from_array(v,k)); return k
+casts={}
+def low(x):
+    """to the precision of the calculations"""
+    if not HALF: return x
+    if x not in casts: casts[x]=N('Cast',[x],to=W)
+    return casts[x]
+def high(x): return N('Cast',[x],to=F) if HALF else x
 class Src:
     def __init__(s,f):
         s.f=f+'.onnx'; m=onnx.load(SRC+s.f); s.t={i.name:i for i in m.graph.initializer}; s.q=[n for n in m.graph.node if n.op_type=='MatMulNBits']; s.h=open(SRC+s.f,'rb'); s.b=mmap.mmap(s.h.fileno(),0,access=mmap.ACCESS_READ); s.at=0; s.m=m
-    def w(s,k):
+    def w(s,k): return low(s.raw(k)) if s.t[k].data_type==F else s.raw(k)
+    def raw(s,k):
         o=s.f[:4]+'.'+k
         if o in ini: return o
         t=s.t[k]; raw=t.raw_data
@@ -29,8 +40,9 @@ class Src:
         o=nm('q'); a={k.name:k.i for k in node.attribute if k.name in('K','N','bits','block_size')}
         nodes.append(h.make_node('MatMulNBits',[x,s.w(node.input[1]),s.w(node.input[2])],[o],o,domain='com.microsoft',**a)); return N('Add',[o,s.w(bias)]) if bias else o
     def named(s,part): r=[n for n in s.q if part in n.name]; assert len(r)==1,(part,[n.name for n in r]); return r[0]
-def norm(x,w): 
-    v=N('ReduceMean',[N('Mul',[x,x]),C([-1],'i8')],keepdims=1); return N('Mul',[N('Div',[x,N('Sqrt',[N('Add',[v,C(1e-5)])])]),w])
+def norm(x,w):
+    # the squares do not fit in half precision
+    x=high(x); v=N('ReduceMean',[N('Mul',[x,x]),C([-1],'i8')],keepdims=1); y=N('Div',[x,N('Sqrt',[N('Add',[v,C(1e-5,full=True)])])]); return N('Mul',[N('Cast',[y],to=W) if HALF else y,w])
 def turn(x,cos,sin):
     o=[nm('h'),nm('h')]; nodes.append(h.make_node('Split',[x,C([64,64],'i8')],o,o[0],axis=3))
     return N('Add',[N('Mul',[x,cos]),N('Mul',[N('Concat',[N('Neg',[o[1]]),o[0]],axis=3),sin])])
@@ -48,7 +60,7 @@ def layers(x,s,qs,pre,dim,rope,cache=None):
         Q=N('Reshape',[N('Mul',[Q,C(128**-.5)]),C([0,g,-1,128],'i8')])
         S=N('MatMul',[Q,N('Transpose',[K],perm=[0,1,3,2])])
         if cache:
-            S=N('Reshape',[S,C([0,16,-1,ROOM],'i8')]); S=N('Softmax',[N('Add',[S,'mask'])],axis=-1); S=N('Reshape',[S,C([0,2,-1,ROOM],'i8')])
+            S=N('Reshape',[S,C([0,16,-1,ROOM],'i8')]); S=N('Softmax',[N('Add',[S,low('mask')])],axis=-1); S=N('Reshape',[S,C([0,2,-1,ROOM],'i8')])
         else: S=N('Softmax',[S],axis=-1)
         A=N('Reshape',[N('MatMul',[S,V]),C([0,16,-1,128],'i8')])
         x=N('Add',[x,s.lin(N('Reshape',[N('Transpose',[A],perm=[0,2,1,3]),C([0,0,2048],'i8')]),o)])
@@ -63,7 +75,7 @@ dit,fe,lm,br,rl=[Src(x) for x in('dit_step_q4','feat_encoder_q4','base_lm_q4','b
 small=lambda n:tuple(C(a[None,None]) for a in angles(n))
 vi=h.make_tensor_value_info; n='lines'
 def save(name,I,O):
-    m=h.make_model(h.make_graph(nodes,'card',I,O,list(ini.values())),opset_imports=[h.make_opsetid('',21),h.make_opsetid('com.microsoft',1)],ir_version=10); onnx.save(m,OUT.rstrip('/')+'/'+name); print(name,len(nodes)); nodes.clear(); ini.clear()
+    m=h.make_model(h.make_graph(nodes,'card',I,O,list(ini.values())),opset_imports=[h.make_opsetid('',21),h.make_opsetid('com.microsoft',1)],ir_version=10); onnx.save(m,OUT.rstrip('/')+'/'+(name if HALF else name.replace('card','cpu'))); print(name,len(nodes)); nodes.clear(); ini.clear(); casts.clear()
 # ---- the sound patch
 P='m.feat_decoder.estimator.'; D=[n for n in dit.q if '/decoder/' in n.name or 'layers' in n.name]; ot=[n.name for n in dit.q if n not in D]; print(ot,len(D))
 s=np.linspace(1,0,STEPS+1,dtype='f4'); ts=s+(np.cos(np.pi*s/2)-1+s)
@@ -81,37 +93,37 @@ def times():
     return ort.InferenceSession(h.make_model(g,opset_imports=[h.make_opsetid('',21),h.make_opsetid('com.microsoft',1)],ir_version=10).SerializeToString()).run(None,{'t':emb(t),'d':emb(0*t)})[0]
 TT=times()
 both=lambda x:N('Concat',[x,x],axis=0)
-mu=N('Concat',[dit.lin('lm_hidden',dit.named('lm_to_dit'),'m.lm_to_dit_proj.bias'),dit.lin('residual_hidden',dit.named('res_to_dit'),'m.res_to_dit_proj.bias')],axis=1)
+mu=N('Concat',[dit.lin(low('lm_hidden'),dit.named('lm_to_dit'),'m.lm_to_dit_proj.bias'),dit.lin(low('residual_hidden'),dit.named('res_to_dit'),'m.res_to_dit_proj.bias')],axis=1)
 pr=[n for n in dit.q if n not in D]; inp,cop,oup=[[n for n in pr if x in n.name and 'dit_proj' not in n.name][0] for x in('/in_proj','cond_proj','/out_proj')]
-mu2=N('Concat',[mu,N('Mul',[mu,C(0.)])],axis=0); cond=both(dit.lin('before',cop,P+'cond_proj.bias'))
+mu2=N('Concat',[mu,N('Mul',[mu,C(0.)])],axis=0); cond=both(dit.lin(low('before'),cop,P+'cond_proj.bias'))
 zero=N('Mul',[N('Slice',[mu2,C([0],'i8'),C([1],'i8'),C([1],'i8')]),C(0.)])
-y=N('Concat',[mu2,N('Add',[zero,N('Unsqueeze',[N('Gather',[C(TT),'step'],axis=0),C([1],'i8')])]),cond,both(dit.lin('noise',inp,P+'in_proj.bias'))],axis=1)
+y=N('Concat',[mu2,N('Add',[zero,N('Unsqueeze',[N('Gather',[C(TT),'step'],axis=0),C([1],'i8')])]),cond,both(dit.lin(low('noise'),inp,P+'in_proj.bias'))],axis=1)
 y=layers(y,dit,D,P+'decoder.',1024,small(11)); y=N('Slice',[y,C([7],'i8'),C([11],'i8'),C([1],'i8')]); y=dit.lin(y,oup,P+'out_proj.bias')
-o=[nm('v'),nm('v')]; nodes.append(h.make_node('Split',[y],o,o[0],axis=0,num_outputs=2)); a,b=o
-st=N('Div',[N('ReduceSum',[N('Mul',[a,b]),C([1,2],'i8')],keepdims=1),N('Add',[N('ReduceSum',[N('Mul',[b,b]),C([1,2],'i8')],keepdims=1),C(1e-8)])]); b=N('Mul',[b,st])
-v=N('Add',[b,N('Mul',[N('Sub',[a,b]),'guide'])]); nodes.append(h.make_node('Sub',['noise',N('Mul',[v,N('Unsqueeze',[N('Gather',[C(np.array([[ts[k]-ts[k+1]] for k in range(1,STEPS)],'f4')),'step'],axis=0),C([1],'i8')])])],['patch']))
+o=[nm('v'),nm('v')]; nodes.append(h.make_node('Split',[y],o,o[0],axis=0,num_outputs=2)); a,b=[high(x) for x in o]
+st=N('Div',[N('ReduceSum',[N('Mul',[a,b]),C([1,2],'i8')],keepdims=1),N('Add',[N('ReduceSum',[N('Mul',[b,b]),C([1,2],'i8')],keepdims=1),C(1e-8,full=True)])]); b=N('Mul',[b,st])
+v=N('Add',[b,N('Mul',[N('Sub',[a,b]),'guide'])]); nodes.append(h.make_node('Sub',['noise',N('Mul',[v,N('Unsqueeze',[N('Gather',[C(np.array([[ts[k]-ts[k+1]] for k in range(1,STEPS)],'f4'),full=True),'step'],axis=0),C([1],'i8')])])],['patch']))
 save('card-sound.onnx',[vi('noise',F,[n,4,64]),vi('before',F,[n,4,64]),vi('lm_hidden',F,[n,1,2048]),vi('residual_hidden',F,[n,1,2048]),vi('guide',F,[n,1,1]),vi('step',T.INT64,[1])],[vi('patch',F,[n,4,64])])
 # ---- the patch as the next word
 G='m.feat_encoder.'; E=[n for n in fe.q if 'layers' in n.name]; rest=[n for n in fe.q if n not in E]; print([n.name for n in rest],len(E))
-y=fe.lin('patch',[n for n in rest if 'in_proj' in n.name][0],G+'in_proj.bias'); st=C(nh.to_array(fe.t[G+'special_token']).reshape(1,1,1024)); y=N('Concat',[N('Add',[N('Mul',[N('Slice',[y,C([0],'i8'),C([1],'i8'),C([1],'i8')]),C(0.)]),st]),y],axis=1)
-y=layers(y,fe,E,G+'encoder.',1024,small(5)); y=N('Slice',[y,C([0],'i8'),C([1],'i8'),C([1],'i8')]); nodes.append(h.make_node('Identity',[fe.lin(y,[n for n in rest if 'in_proj' not in n.name][0],'m.enc_to_lm_proj.bias')],['word']))
+y=fe.lin(low('patch'),[n for n in rest if 'in_proj' in n.name][0],G+'in_proj.bias'); st=C(nh.to_array(fe.t[G+'special_token']).reshape(1,1,1024)); y=N('Concat',[N('Add',[N('Mul',[N('Slice',[y,C([0],'i8'),C([1],'i8'),C([1],'i8')]),C(0.)]),st]),y],axis=1)
+y=layers(y,fe,E,G+'encoder.',1024,small(5)); y=N('Slice',[y,C([0],'i8'),C([1],'i8'),C([1],'i8')]); nodes.append(h.make_node('Identity',[high(fe.lin(y,[n for n in rest if 'in_proj' not in n.name][0],'m.enc_to_lm_proj.bias'))],['word']))
 save('card-patch.onnx',[vi('patch',F,[n,4,64])],[vi('word',F,[n,1,2048])])
 # ---- the two language parts
-words=N('Add',['given',N('MatMul',['speaks','word'])])
+words=N('Add',[low('given'),N('MatMul',[low('speaks'),low('word')])]); sound=low('sound')
 kv=[]
 def cache(pre):
     def f(i,what,new):
-        p,o=f'past.{pre}{i}.{what}',f'present.{pre}{i}.{what}'; kv.append((p,o)); nodes.append(h.make_node('Where',['hot',N('MatMul',['write',new]),p],[o],o)); return o
+        p,o=f'past.{pre}{i}.{what}',f'present.{pre}{i}.{what}'; kv.append((p,o)); nodes.append(h.make_node('Where',['hot',N('MatMul',[low('write'),new]),p],[o],o)); return o
     return f
-hid=layers(words,lm,lm.q,'lm.',2048,('cos','sin'),cache('a'))
+hid=layers(words,lm,lm.q,'lm.',2048,(low('cos'),low('sin')),cache('a'))
 b={k:br.named(k) for k in ('in_proj','out_proj')}; oth=[n for n in br.q if n not in b.values()]; print([n.name for n in oth])
 fq=br.lin(hid,b['in_proj'],'m.fsq_layer.in_proj.bias'); fq=N('Div',[N('Round',[N('Mul',[N('Tanh',[fq]),C(9.)])]),C(9.)]); fq=br.lin(fq,b['out_proj'],'m.fsq_layer.out_proj.bias')
-lh=N('Add',[N('Mul',[fq,'sound']),N('Mul',[hid,N('Sub',[C(1.),'sound'])])])
+lh=N('Add',[N('Mul',[fq,sound]),N('Mul',[hid,N('Sub',[C(1.),sound])])])
 fus=[n for n in oth if 'fusion' in n.name][0]; sp=[n for n in oth if 'stop_proj' in n.name][0]; sh=[n for n in oth if 'stop_head' in n.name][0]
-ri=br.lin(N('Concat',[lh,N('Mul',[words,'sound'])],axis=2),fus,'m.fusion_concat_proj.bias')
+ri=br.lin(N('Concat',[lh,N('Mul',[words,sound])],axis=2),fus,'m.fusion_concat_proj.bias')
 rh=layers(ri,rl,rl.q,'lm.',2048,None,cache('b'))
-nodes+= [h.make_node('MatMul',['last',lh],['lm_next']),h.make_node('MatMul',['last',rh],['residual_next'])]
-z=br.lin('lm_next',sp,'m.stop_proj.bias'); nodes.append(h.make_node('Identity',[br.lin(N('Mul',[z,N('Sigmoid',[z])]),sh)],['stop']))
+ln,rn=N('MatMul',[low('last'),lh]),N('MatMul',[low('last'),rh]); nodes+=[h.make_node('Identity',[high(ln)],['lm_next']),h.make_node('Identity',[high(rn)],['residual_next'])]
+z=br.lin(ln,sp,'m.stop_proj.bias'); nodes.append(h.make_node('Identity',[high(br.lin(N('Mul',[z,N('Sigmoid',[z])]),sh))],['stop']))
 save('card-words.onnx',[vi('given',F,[n,'take',2048]),vi('word',F,[n,1,2048]),vi('speaks',F,[n,'take',1]),vi('sound',F,[n,'take',1]),vi('last',F,[n,1,'take']),
-   vi('cos',F,[n,1,'take',128]),vi('sin',F,[n,1,'take',128]),vi('mask',F,[n,1,'take',ROOM]),vi('write',F,[n,1,ROOM,'take']),vi('hot',T.BOOL,[n,1,ROOM,1])]+[vi(p,F,[n,2,ROOM,128]) for p,_ in kv],
-   [vi('lm_next',F,[n,1,2048]),vi('residual_next',F,[n,1,2048]),vi('stop',F,[n,1,2])]+[vi(o,F,[n,2,ROOM,128]) for _,o in kv])
+   vi('cos',F,[n,1,'take',128]),vi('sin',F,[n,1,'take',128]),vi('mask',F,[n,1,'take',ROOM]),vi('write',F,[n,1,ROOM,'take']),vi('hot',T.BOOL,[n,1,ROOM,1])]+[vi(p,W,[n,2,ROOM,128]) for p,_ in kv],
+   [vi('lm_next',F,[n,1,2048]),vi('residual_next',F,[n,1,2048]),vi('stop',F,[n,1,2])]+[vi(o,W,[n,2,ROOM,128]) for _,o in kv])

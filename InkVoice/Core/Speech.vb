@@ -218,8 +218,11 @@ Public Class Voice
             _chunk = ae.GetProperty("base_chunk_size").GetInt32() * factor
             _channels = ttl.GetProperty("latent_dim").GetInt32() * factor
         End Using
+        _shown = InUse.Add("Supertonic 3", _Card IsNot Nothing)
         _index = JsonSerializer.Deserialize(Of Integer())(File.ReadAllText(Path.Combine(dir, "unicode_indexer.json")))
     End Sub
+
+    Private ReadOnly _shown As IDisposable
 
     Private Function Open(name As String, gpu As GpuInfo) As InferenceSession
         Using so As New SessionOptions
@@ -375,6 +378,7 @@ Public Class Voice
     End Function
 
     Public Sub Dispose() Implements IDisposable.Dispose
+        _shown?.Dispose()
         For Each x In {_dur, _enc, _vec, _voc, _gVec, _gVoc} : x?.Dispose() : Next
     End Sub
 End Class

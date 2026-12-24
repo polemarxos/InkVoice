@@ -10,6 +10,7 @@ Public Class Ear
 
     Private ReadOnly _factory As WhisperFactory
     Private Shared _loaded As String
+    Private ReadOnly _shown As IDisposable
 
     Public Sub New(gpu As Boolean)
         If OperatingSystem.IsWindows() AndAlso _loaded Is Nothing Then
@@ -19,6 +20,7 @@ Public Class Ear
             RuntimeOptions.RuntimeLibraryOrder = New List(Of RuntimeLibrary) From {If(gpu, RuntimeLibrary.Vulkan, RuntimeLibrary.Cpu)}
         End If
         _factory = WhisperFactory.FromPath(Path.Combine(Paths.Tools, "whisper", "ggml-small-q5_1.bin"), New WhisperFactoryOptions With {.UseGpu = gpu})
+        _shown = InUse.Add("Whisper small", gpu)
     End Sub
 
     ''' <summary>Seconds of work so far.</summary>
@@ -66,6 +68,7 @@ Public Class Ear
     End Function
 
     Public Sub Dispose() Implements IDisposable.Dispose
+        _shown.Dispose()
         _factory.Dispose()
     End Sub
 End Class

@@ -28,7 +28,10 @@ Public Class Actor
     ''' <summary>The encoder of samples listens to 6.4 seconds at 16 kHz.</summary>
     Private Const SampleSize As Integer = 102400
     ''' <summary>One round of finding a patch of sound; the patch as a word for the language part; the language part.</summary>
-    Public Shared ReadOnly Parts As String() = {"card-sound", "card-patch", "card-words"}
+    Public Shared Function Parts(card As Boolean) As String()
+        ' cards calculate in half precision, which is what they are fast at; the processor in full
+        Return {"sound", "patch", "words"}.Select(Function(n) If(card, "card-", "cpu-") & n).ToArray()
+    End Function
     Private Const SoundFile As String = "vae_decoder_q4c8"
 
     Private ReadOnly _dir As String
@@ -72,7 +75,7 @@ Public Class Actor
     Private Function Open(name As String, card As Boolean) As InferenceSession
         Dim f = Path.Combine(_dir, name & ".onnx")
         If Not card Then
-            If Not name.StartsWith("card") Then Return New InferenceSession(f, _cpu)
+            If Not name.StartsWith("cpu-") Then Return New InferenceSession(f, _cpu)
             Using so As New SessionOptions
                 so.IntraOpNumThreads = _cpu.IntraOpNumThreads
                 so.LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR
@@ -84,7 +87,7 @@ Public Class Actor
             so.EnableMemoryPattern = False
             so.ExecutionMode = Microsoft.ML.OnnxRuntime.ExecutionMode.ORT_SEQUENTIAL
             so.LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR
-            If name.StartsWith("card") Then
+            If name.StartsWith("card-") Then
                 so.AddFreeDimensionOverrideByName("lines", Lines)
                 so.AddFreeDimensionOverrideByName("take", Stepper.CardTake)
             End If
@@ -179,10 +182,23 @@ Public Class Actor
         SyncLock _gate
             If _gone Then Throw New OperationCanceledException()
             If _pump IsNot Nothing Then Return _pump
-            _pump = New Pump(New Stepper(Parts.Select(Function(p) StepModel(_dir, p)).ToList().Zip(Parts, Function(f, p) Open(p, _onCard)).ToArray(), If(_onCard, Lines, 1), If(_onCard, Stepper.CardTake, 0), _onCard))
+            _pump = New Pump(New Stepper(Parts(_onCard).Select(Function(p)
+                                                                    StepModel(_dir, p)
+                                                                    Return Open(p, _onCard)
+                                                                End Function).ToArray(), If(_onCard, Lines, 1), If(_onCard, Stepper.CardTake, 0), _onCard))
+            _shown?.Dispose()
+            _shown = InUse.Add("VoxCPM2", _onCard)
             Return _pump
         End SyncLock
     End Function
+    Private _shown As IDisposable
+
+    ''' <summary>How long a step takes, for the log.</summary>
+    Public ReadOnly Property Pace As String
+        Get
+            Return If(_pump?.Pace, "")
+        End Get
+    End Property
 
     ''' <summary>The card gives errors or nonsense: from now on the processor does the work.</summary>
     Public Sub LeaveCard(ex As Exception)
@@ -283,8 +299,8 @@ Public Class Actor
     Public ReadOnly Property Lines As Integer
         Get
             If Not _onCard Then Return 1
-            ' the model needs about 2 GB, every line about 0.2 GB
-            Return If(ForceLines > 0, ForceLines, If(_gpu.VramGb >= 7, 8, If(_gpu.VramGb >= 5, 4, 2)))
+            ' the model needs about 2 GB, every line about 0.1 GB
+            Return If(ForceLines > 0, ForceLines, If(_gpu.VramGb >= 11, 12, If(_gpu.VramGb >= 7, 8, If(_gpu.VramGb >= 5, 4, 2))))
         End Get
     End Property
     ''' <summary>For tests.</summary>
@@ -296,6 +312,7 @@ Public Class Actor
         SyncLock _voicing
         SyncLock _reading
         SyncLock _gate
+            _shown?.Dispose()
             _pump?.Dispose() : _pump = Nothing
             EndOfMeeting()
             _sound?.Dispose() : _sound = Nothing
@@ -350,6 +367,11 @@ Public Class Actor
         Private _end As Boolean
         Private _broken As Exception
         Public Property Busy As Double
+        Public ReadOnly Property Pace As String
+            Get
+                Return _card.Pace
+            End Get
+        End Property
 
         Public Sub New(card As Stepper)
             _card = card
@@ -446,7 +468,7 @@ Public Class Stepper
     Implements IDisposable
 
     ''' <summary>How many positions fit (sample, text and sounds of one line), and how many of them a card takes at once.</summary>
-    Public Const Room As Integer = 512, CardTake As Integer = 16
+    Public Const Room As Integer = 512, CardTake As Integer = 8
     Private Const Rounds As Integer = 9
     Private Const Wide As Integer = Actor.Wide, PatchSize As Integer = Actor.PatchSize, Angles As Integer = 128
     Public ReadOnly Lines As Integer
@@ -504,6 +526,7 @@ Public Class Stepper
             Next
         Next
         _past = _model.InputNames.Where(Function(s) s.StartsWith("past")).ToList()
+        Dim half = _model.InputMetadata(_past(0)).ElementDataType = TensorElementType.Float16
         Using info As New OrtMemoryInfo(If(onCard AndAlso Not Gpu.OnProcessor, "DML", "Cpu"), OrtAllocatorType.DeviceAllocator, 0, OrtMemType.Default)
             _allocator = New OrtAllocator(_model, info)
         End Using
@@ -522,13 +545,14 @@ Public Class Stepper
         ' the model reads one memory and writes the other, and the next time the other way round
         For k = 0 To 1
             _memory(k) = _past.Select(Function(p)
-                                          Dim v = OrtValue.CreateAllocatedTensorValue(_allocator, TensorElementType.Float, dims)
+                                          Dim v = OrtValue.CreateAllocatedTensorValue(_allocator, If(half, TensorElementType.Float16, TensorElementType.Float), dims)
                                           _own.Add(v)
                                           Return v
                                       End Function).ToList()
         Next
         ' new memory holds anything, also "not a number", which would spread: the first step reads zeros instead
-        Dim zeros = value(New Single(Lines * 2 * Room * Angles - 1) {}, dims)
+        Dim zeros = If(half, OrtValue.CreateTensorValueFromMemory(New Float16(Lines * 2 * Room * Angles - 1) {}, dims), OrtValue.CreateTensorValueFromMemory(New Single(Lines * 2 * Room * Angles - 1) {}, dims))
+        _own.Add(zeros)
         _zeros = _past.Select(Function(p) zeros).ToList()
         _outNames = {"lm_next", "residual_next", "stop"}.Concat(_past.Select(Function(s) "present" & s.Substring(4))).ToList()
     End Sub
@@ -576,6 +600,7 @@ Public Class Stepper
     End Sub
 
     Public Sub Go()
+        Dim clock = Stopwatch.StartNew()
         If _speaking Then
             Dim names = _soundIn.Keys.ToList(), values = _soundIn.Values.ToList(), out = {_patchValue}.ToList(), result = {"patch"}.ToList()
             For k = 0 To Rounds - 1
@@ -584,15 +609,30 @@ Public Class Stepper
                 _sound.Run(_run, names, values, result, out)
             Next
             _patch.Run(_run, result, out, {"word"}.ToList(), {_wordValue}.ToList())
+            _soundTime += clock.Elapsed.TotalMilliseconds
+            _soundSteps += 1
+            clock.Restart()
         End If
         Dim small = _s.Values.Append(New KeyValuePair(Of String, OrtValue)("word", _wordValue)).ToList()
         Dim ins = small.Select(Function(p) p.Value).Concat(If(_zeros, _memory(_turn))).ToList()
         _zeros = Nothing
         _model.Run(_run, small.Select(Function(p) p.Key).Concat(_past).ToList(), ins, _outNames, _outs.Concat(_memory(1 - _turn)).ToList())
         _turn = 1 - _turn
+        ' the first steps include the preparation of the card
+        _wordTime += clock.Elapsed.TotalMilliseconds
+        _wordSteps += 1
+        If _wordSteps = 10 AndAlso Not _warm Then _warm = True : _soundTime = 0 : _wordTime = 0 : _soundSteps = 0 : _wordSteps = 0
         Array.Copy(_lmNext, _lm, _lm.Length)
         Array.Copy(_residualNext, _residual, _residual.Length)
     End Sub
+
+    Private _soundTime, _wordTime As Double, _soundSteps, _wordSteps As Integer, _warm As Boolean
+
+    Public ReadOnly Property Pace As String
+        Get
+            Return $"a step takes {_soundTime / Math.Max(1, _soundSteps):0} ms for the sound and {_wordTime / Math.Max(1, _wordSteps):0} ms for the words"
+        End Get
+    End Property
 
     Public Sub Dispose() Implements IDisposable.Dispose
         For Each d In _own : d.Dispose() : Next

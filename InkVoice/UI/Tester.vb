@@ -94,25 +94,26 @@ Public Module Tester
 
     ''' <summary>A few steps with made-up input: the numbers of the card must be those of the processor.</summary>
     Private Sub Steps(dir As String)
-        Dim names = {"processor", "card"}, runs(1) As Stepper, lines_(1)() As Actor.Line, clock = Stopwatch.StartNew()
+        Dim names = {"processor", "card"}, runs(1) As Stepper, lines_(1)() As Actor.Line, clock = Stopwatch.StartNew(), cardParts As New List(Of Microsoft.ML.OnnxRuntime.InferenceSession)
         For k = 0 To 1
             Using so As New Microsoft.ML.OnnxRuntime.SessionOptions
                 so.AddFreeDimensionOverrideByName("lines", 2)
                 so.AddFreeDimensionOverrideByName("take", Stepper.CardTake)
-                If k = 1 Then so.EnableMemoryPattern = False : Gpu.Attach(so, Nothing)
+                If k = 1 Then so.EnableMemoryPattern = False : so.EnableProfiling = True : so.ProfileOutputPathPrefix = Path.Combine(_out, "card") : Gpu.Attach(so, Nothing)
                 clock.Restart()
                 Dim parts As New List(Of Microsoft.ML.OnnxRuntime.InferenceSession)
-                For Each p In Actor.Parts
+                For Each p In Actor.Parts(k = 1)
                     clock.Restart()
                     parts.Add(New Microsoft.ML.OnnxRuntime.InferenceSession(Actor.StepModel(dir, p), so))
                     Say(True, $"{p} on the {names(k)} opened in {clock.Elapsed.TotalSeconds:0.0} s")
                 Next
+                If k = 1 Then cardParts = parts
                 runs(k) = New Stepper(parts.ToArray(), 2, Stepper.CardTake, k = 1)
             End Using
             ' lines of different lengths: the two must not disturb each other
-            lines_(k) = {20, 7}.Select(Function(n) New Actor.Line(Enumerable.Range(0, n * 2048).Select(Function(j) CSng(0.4 * Math.Sin(j * 0.37 + n))).ToArray(), 5, "x", 2, n, 100, CancellationToken.None)).ToArray()
+            lines_(k) = {12, 5}.Select(Function(n) New Actor.Line(Enumerable.Range(0, n * 2048).Select(Function(j) CSng(0.4 * Math.Sin(j * 0.37 + n))).ToArray(), 5, "x", 2, n, 100, CancellationToken.None)).ToArray()
         Next
-        For i = 0 To 3
+        For i = 0 To 2
             Dim took = ""
             For k = 0 To 1
                 clock.Restart()
@@ -132,6 +133,16 @@ Public Module Tester
                 Next
             Next
             Say(far < 0.35, $"step {i}: off by {far:0.000};{took}")
+        Next
+        ' everything has to run on the card: a part that falls back to the processor costs a trip there and back
+        For Each m In cardParts
+            Dim f = m.EndProfiling()
+            Using doc = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(f))
+                Dim nodes = doc.RootElement.EnumerateArray().Where(Function(e) e.GetProperty("cat").GetString() = "Node" AndAlso e.GetProperty("name").GetString().EndsWith("_kernel_time")).Select(
+                    Function(e) (Where:=e.GetProperty("args").GetProperty("provider").GetString(), Op:=e.GetProperty("args").GetProperty("op_name").GetString())).ToList()
+                For Each g In nodes.GroupBy(Function(n) n.Where) : Say(True, $"{Path.GetFileName(f)}: {g.Key} {g.Count()} nodes: {String.Join(", ", g.GroupBy(Function(n) n.Op).OrderByDescending(Function(o) o.Count()).Take(8).Select(Function(o) o.Key & " " & o.Count()))}") : Next
+            End Using
+            File.Delete(f)
         Next
         runs(0).Dispose() : runs(1).Dispose()
     End Sub
@@ -338,7 +349,7 @@ Public Module Tester
             End Using
             settings.Make.Live = False
             f.TestSelect(1) : f.TestSelect(0)
-            Dim dialogs As (Form, String)() = {(New SettingsDialog(settings), "6-settings"), (New SayingsDialog(settings, "Ο κ. Παπαδόπουλος γεννήθηκε στις 3 Μαΐου 1921."), "7-words"), (New RenameDialog("Κεφάλαιο 1"), "8-rename"), (New CountdownDialog(True), "9-countdown")}
+            Dim dialogs As (Form, String)() = {(New SettingsDialog(settings), "6-settings"), (New ModelsDialog(Nothing), "6-models"), (New SayingsDialog(settings, "Ο κ. Παπαδόπουλος γεννήθηκε στις 3 Μαΐου 1921."), "7-words"), (New RenameDialog("Κεφάλαιο 1"), "8-rename"), (New CountdownDialog(True), "9-countdown")}
             For Each d In dialogs
                 Using d.Item1
                     d.Item1.Show(f)

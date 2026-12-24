@@ -236,6 +236,7 @@ End Module
 ''' <summary>Line icons on a 24 x 24 grid: P = open line, Z = closed line, F = filled shape, C = circle, D = filled circle, A = arc.</summary>
 Public Module Icons
     Private ReadOnly Shapes As New Dictionary(Of String, String) From {
+        {"list", "P 9 6 20 6;P 9 12 20 12;P 9 18 20 18;D 5 6 1.3;D 5 12 1.3;D 5 18 1.3"}, {"copy", "Z 9 9 20 9 20 20 9 20;P 15 9 15 4 4 4 4 15 9 15"},
         {"plus", "P 12 5 12 19;P 5 12 19 12"}, {"close", "P 6 6 18 18;P 18 6 6 18"}, {"check", "P 5 12.5 10 17.5 19 7"}, {"down", "P 7 10 12 15 17 10"},
         {"gear", "P 4 7 20 7;P 4 12 20 12;P 4 17 20 17;D 9 7 2.6;D 15 12 2.6;D 8 17 2.6"}, {"folder", "Z 3 6 9 6 11 8 21 8 21 19 3 19"},
         {"info", "C 12 12 9;P 12 11 12 17;D 12 7.5 1.2"}, {"warning", "Z 12 3 22 20 2 20;P 12 10 12 14.5;D 12 17.3 1.1"},

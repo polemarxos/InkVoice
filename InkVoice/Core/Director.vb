@@ -177,6 +177,7 @@ Public Class Director
     Private ReadOnly _weights As LLamaWeights
     Private ReadOnly _params As ModelParams
     Private Shared _native As Boolean
+    Private ReadOnly _shown As IDisposable
 
     Public Sub New(gpu As GpuInfo)
         Dim cards = 0
@@ -197,6 +198,7 @@ Public Class Director
             _params = New ModelParams(file_) With {.ContextSize = 6144UI, .GpuLayerCount = layers, .Threads = Math.Max(1, If(Environment.ProcessorCount > 4, Environment.ProcessorCount \ 2, Environment.ProcessorCount))}
             Try
                 _weights = LLamaWeights.LoadFromFile(_params)
+                _shown = InUse.Add("Gemma 4 E4B", layers > 0)
                 Exit For
             Catch ex As Exception When layers > 0
                 Log.Write($"The director did not fit on the graphics card with {layers} layers", ex)
@@ -344,6 +346,7 @@ Public Class Director
     End Sub
 
     Public Sub Dispose() Implements IDisposable.Dispose
+        _shown?.Dispose()
         _weights?.Dispose()
     End Sub
 End Class

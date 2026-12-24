@@ -189,6 +189,19 @@ Public Class Worker
         End SyncLock
     End Function
 
+    ''' <summary>Closes the models that are in memory. False while books are being opened or made.</summary>
+    Public Function Release() As Boolean
+        If Running OrElse _opening Then Return False
+        EndPreview()
+        SyncLock _voiceGate
+            _voice?.Dispose()
+            _voice = Nothing
+        End SyncLock
+        GC.Collect()
+        GC.WaitForPendingFinalizers()
+        Return True
+    End Function
+
     Private Sub EndPreview()
         SyncLock _voiceGate
             _preview?.Dispose()
