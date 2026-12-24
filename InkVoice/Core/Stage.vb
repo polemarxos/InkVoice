@@ -61,7 +61,7 @@ End Module
 Public Class Stage
     Implements IDisposable
 
-    Private Const Good As Double = 0.86, Fair As Double = 0.75, Poor As Double = 0.6, Tries As Integer = 3
+    Private Const Good As Double = 0.88, Fair As Double = 0.75, Poor As Double = 0.6, Tries As Integer = 3
     Private ReadOnly _voice As Voice
     Private ReadOnly _actor As Actor
     Private ReadOnly _ear As Ear
