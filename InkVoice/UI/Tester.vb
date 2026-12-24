@@ -93,9 +93,16 @@ Public Module Tester
         Say(True, "finished")
     End Sub
 
-    ''' <summary>A few steps with made-up input: the numbers of the card must be those of the processor.</summary>
+    ''' <summary>A few steps with real text: the numbers of the card must be those of the processor.</summary>
     Private Sub Steps(dir As String)
         Dim names = {"processor", "card"}, runs(1) As Stepper, lines_(1)() As Actor.Line, clock = Stopwatch.StartNew(), cardParts As New List(Of Microsoft.ML.OnnxRuntime.InferenceSession)
+        Dim words_ As New Words(Path.Combine(dir, "tokenizer.json")), rows As New List(Of Single())
+        Using m As New Microsoft.ML.OnnxRuntime.InferenceSession(Path.Combine(dir, "text_embed_q4.onnx"))
+            For Each s In {"Η πόρτα άνοιξε.", "Έλα."}
+                Dim ids = words_.Codes(s).Append(101).Select(Function(i) CLng(i)).ToArray()
+                Using r = m.Run({Microsoft.ML.OnnxRuntime.NamedOnnxValue.CreateFromTensor("ids", New Microsoft.ML.OnnxRuntime.Tensors.DenseTensor(Of Long)(ids, {1, ids.Length}))}) : rows.Add(r.First().AsTensor(Of Single)().ToArray()) : End Using
+            Next
+        End Using
         For k = 0 To 1
             Using so As New Microsoft.ML.OnnxRuntime.SessionOptions
                 so.AddFreeDimensionOverrideByName("lines", 2)
@@ -112,7 +119,7 @@ Public Module Tester
                 runs(k) = New Stepper(parts.ToArray(), 2, Stepper.CardTake, k = 1)
             End Using
             ' lines of different lengths: the two must not disturb each other
-            lines_(k) = {12, 5}.Select(Function(n) New Actor.Line(Enumerable.Range(0, n * 2048).Select(Function(j) CSng(0.4 * Math.Sin(j * 0.37 + n))).ToArray(), 5, "x", 2, n, 100, CancellationToken.None)).ToArray()
+            lines_(k) = rows.Select(Function(r, n) New Actor.Line(r, 0, "x", 2, n, 100, CancellationToken.None)).ToArray()
         Next
         For i = 0 To 2
             Dim took = ""
@@ -362,5 +369,13 @@ Public Module Tester
             Say(work.Jobs.Count = n0 - 1, "removing works")
         End Using
         Until(Function() Not work.Running, 30)
+        ' deleting models: refused while one is open, complete when it is closed; the second round has no voice any more
+        If Lang.Greek Then Return
+        Dim voices = ModelInfo.All().First(Function(m) m.Name = "Supertonic 3"), scans = ModelInfo.All().First(Function(m) m.Name = "Tesseract"), before = voices.Size
+        work.GetVoice()
+        Say(InUse.List().Any(Function(n) n.StartsWith("Supertonic")), "loaded: " & String.Join(", ", InUse.List()))
+        Say(Not voices.Delete() AndAlso voices.Size = before, "a model in use is not deleted")
+        Say(Until(Function() work.Release(), 20) AndAlso Not InUse.List().Any(Function(n) n.StartsWith("Supertonic")), "models are closed: " & String.Join(", ", InUse.List()))
+        Say(voices.Delete() AndAlso voices.Size = 0 AndAlso scans.Delete() AndAlso scans.Size = 0, $"deleted {Fmt.Bytes(before)}")
     End Sub
 End Module
