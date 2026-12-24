@@ -231,7 +231,7 @@ Public Class Voice
             so.LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR
             If gpu IsNot Nothing Then
                 so.EnableMemoryPattern = False
-                so.AppendExecutionProvider_DML(gpu.Index)
+                InkVoice.Gpu.Attach(so, gpu)
             End If
             Return New InferenceSession(Path.Combine(_dir, name & ".onnx"), so)
         End Using

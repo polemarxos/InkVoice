@@ -92,7 +92,7 @@ Public Class Actor
             so.EnableMemoryPattern = False
             so.ExecutionMode = Microsoft.ML.OnnxRuntime.ExecutionMode.ORT_SEQUENTIAL
             so.LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR
-            so.AppendExecutionProvider_DML(_gpu.Index)
+            InkVoice.Gpu.Attach(so, _gpu)
             Return New InferenceSession(f, so)
         End Using
     End Function
@@ -103,7 +103,8 @@ Public Class Actor
     Public Sub Meet(id As String, wave As Single())
         If _people.ContainsKey(id) Then Return
         If wave.Length < Rate * 2 Then Throw New BookException(Lang.T("Το δείγμα φωνής είναι πολύ σύντομο. Χρειάζονται τουλάχιστον 5 δευτερόλεπτα.", "The voice sample is too short. At least 5 seconds are needed."))
-        If wave.Length > Rate * 15 Then Array.Resize(wave, Rate * 15)
+        ' always the same length: a graphics card prepares itself anew for every new size
+        Array.Resize(wave, Rate * 10)
         If _enc Is Nothing Then _enc = Open("speech_encoder", False)
         Using r = _enc.Run({NamedOnnxValue.CreateFromTensor("audio_values", New DenseTensor(Of Single)(wave, {1, wave.Length}))})
             Dim v = r.ToDictionary(Function(x) x.Name)
@@ -165,19 +166,22 @@ Public Class Actor
         SyncLock _gate
             Dim who = _people(person)
             Dim ids = Codes(text, language)
-            Dim limit = Math.Min(1000, 60 + text.Length * 5)
+            Dim limit = Math.Min(1000, 60 + text.Length * 5), clock = Stopwatch.StartNew()
             Dim spoken As List(Of Long) = Nothing
             If _lmGpu Then
                 Try
-                    spoken = Think(who, ids, how, seed, limit, ct)
-                Catch ex As Exception When Fails(ex)
-                    Log.Write("The expressive voice does not run on the graphics card, using the processor", ex)
-                    _lmGpu = False
-                    _lm?.Dispose() : _lm = Nothing
+                    spoken = ThinkOnCard(person, who, ids, how, seed, limit, ct)
+                Catch ex As Exception When Fails(ex) OrElse TypeOf ex Is InvalidDataException
+                    LeaveCard(ex)
                 End Try
             End If
             If spoken Is Nothing Then spoken = Think(who, ids, how, seed, limit, ct)
             If spoken.Count < 3 Then Return {}
+            Think_ += clock.Elapsed.TotalSeconds
+            clock.Restart()
+            Dim said = spoken.Count
+            ' full steps of two seconds with silence at the end, for the same reason
+            If _decGpu Then spoken.AddRange(Enumerable.Repeat(Quiet, (50 - said Mod 50) Mod 50))
             Dim tokens = who.Tokens.Concat(spoken).ToArray()
             Dim feed = {NamedOnnxValue.CreateFromTensor("speech_tokens", New DenseTensor(Of Long)(tokens, {1, tokens.Length})), NamedOnnxValue.CreateFromTensor("speaker_embeddings", New DenseTensor(Of Single)(who.Face, {1, who.Face.Length})),
                         NamedOnnxValue.CreateFromTensor("speaker_features", New DenseTensor(Of Single)(who.Features, {1, who.Frames, 80}))}
@@ -198,8 +202,111 @@ Public Class Actor
                 If _dec Is Nothing Then _dec = SoundPart(False)
                 Using r = _dec.Run(feed) : wave = r.First().AsTensor(Of Single)().ToArray() : End Using
             End If
-            Return Voice.Trim(wave, wave.Length, Rate)
+            Sound_ += clock.Elapsed.TotalSeconds
+            Return Voice.Trim(wave, Math.Min(wave.Length, If(spoken.Count > said, said * PerToken, wave.Length)), Rate)
         End SyncLock
+    End Function
+
+    ''' <summary>The sound token of silence, and how many samples a token is.</summary>
+    Private Const Quiet As Long = 4254, PerToken As Integer = 960
+
+    ''' <summary>Seconds spent so far on finding the words, and on turning them into sound.</summary>
+    Public Property Think_ As Double
+    Public Property Sound_ As Double
+
+    Public ReadOnly Property SoundDevice As String
+        Get
+            Return If(_decGpu, _gpu.Name, Nothing)
+        End Get
+    End Property
+
+    ''' <summary>The card gives errors or nonsense: from now on the processor does the words.</summary>
+    Public Sub LeaveCard(ex As Exception)
+        SyncLock _gate
+            If Not _lmGpu Then Return
+            Log.Write("The expressive voice does not run on the graphics card, using the processor", ex)
+            _lmGpu = False
+            _head = Nothing
+            For Each v In _memory : v.Dispose() : Next
+            _memory.Clear()
+            _cardRoom?.Dispose() : _cardRoom = Nothing
+            _lm?.Dispose() : _lm = Nothing
+        End SyncLock
+    End Sub
+
+    ' ---------- the words, on a graphics card ----------
+
+    Private Const Room As Integer = 1280
+    Private ReadOnly _memory As New List(Of OrtValue)
+    Private _cardRoom As OrtAllocator
+    Private _head As String
+
+    ''' <summary>The same model with fixed sizes, which DirectML needs. It uses the big file of the other one.</summary>
+    Private Function CardModel() As String
+        Dim f = Path.Combine(_dir, "language_model_card.onnx")
+        Using st = GetType(Actor).Assembly.GetManifestResourceStream("card.onnx")
+            If st Is Nothing Then Throw New InvalidDataException("card.onnx is missing from the app")
+            If Not File.Exists(f) OrElse New FileInfo(f).Length <> st.Length Then
+                Using o = File.Create(f) : st.CopyTo(o) : End Using
+            End If
+        End Using
+        Return "language_model_card"
+    End Function
+
+    ''' <summary>
+    ''' One position after the other. What the model remembers stays in the memory of the card and is written in place, so
+    ''' nothing travels back and forth, and the card never sees a new size.
+    ''' </summary>
+    Private Function ThinkOnCard(person As String, who As Person, ids As Integer(), how As Manner, seed As Integer, limit As Integer, ct As CancellationToken) As List(Of Long)
+        If _lm Is Nothing Then
+            _lm = Open(CardModel(), True)
+            _head = Nothing
+        End If
+        Dim pastNames = _lm.InputNames.Where(Function(s) s.StartsWith("past")).ToList()
+        If _memory.Count = 0 Then
+            Using info As New OrtMemoryInfo("DML", OrtAllocatorType.DeviceAllocator, 0, OrtMemType.Default)
+                _cardRoom = New OrtAllocator(_lm, info)
+            End Using
+            For Each p In pastNames : _memory.Add(OrtValue.CreateAllocatedTensorValue(_cardRoom, TensorElementType.Float16, New Long() {2, 16, Room, 64})) : Next
+        End If
+        Dim rows = Opening(who, ids, how), n = rows.Length \ (2 * Wide), head = who.Cond.Length \ Wide
+        limit = Math.Min(limit, Room - n - 1)
+        Dim x(2 * Wide - 1) As Single, place(1) As Long, filled(1) As Integer, scores(2 * 8194 - 1) As Single
+        Dim inNames = {"inputs_embeds", "position", "filled"}.Concat(pastNames).ToList(), outNames = {"logits"}.Concat(pastNames.Select(Function(s) s.Replace("past_key_values", "present"))).ToList()
+        Dim rnd As New Random(seed), res As New List(Of Long), used As New HashSet(Of Integer) From {StartSpeech}
+        ' the same person as in the last line: the card still remembers the voice
+        Dim from = If(_head = person, head, 0)
+        _head = Nothing
+        Using run As New RunOptions, ex = OrtValue.CreateTensorValueFromMemory(x, New Long() {2, 1, Wide}), ep = OrtValue.CreateTensorValueFromMemory(place, New Long() {2, 1}),
+              ef = OrtValue.CreateTensorValueFromMemory(filled, New Long() {2}), es = OrtValue.CreateTensorValueFromMemory(scores, New Long() {2, 1, 8194})
+            Dim ins = {ex, ep, ef}.Concat(_memory).ToList(), outs = {es}.Concat(_memory).ToList()
+            Dim go = Sub(at As Integer)
+                         place(0) = at : place(1) = at : filled(0) = at : filled(1) = at
+                         _lm.Run(run, inNames, ins, outNames, outs)
+                     End Sub
+            For i = from To n - 1
+                ct.ThrowIfCancellationRequested()
+                Array.Copy(rows, i * Wide, x, 0, Wide)
+                Array.Copy(rows, (n + i) * Wide, x, Wide, Wide)
+                go(i)
+            Next
+            For i = 0 To limit - 1
+                ct.ThrowIfCancellationRequested()
+                If scores.Any(Function(v) Not Single.IsFinite(v)) Then Throw New InvalidDataException("unusable numbers")
+                Dim k = Choose(scores, how.Hold, used, rnd)
+                If k = StopSpeech Then Exit For
+                used.Add(k)
+                If k < StartSpeech Then res.Add(k)
+                Array.Clear(x)
+                For b = 0 To 1
+                    AddRow(x, b * Wide, RowSpeech + k)
+                    AddRow(x, b * Wide, RowSpeechPos + i + 1)
+                Next
+                go(n + i)
+            Next
+        End Using
+        _head = person
+        Return res
     End Function
 
     Private Function SoundPart(gpu As Boolean) As InferenceSession
@@ -217,22 +324,9 @@ Public Class Actor
     ''' the voice; their difference is what makes the words clear.
     ''' </summary>
     Private Function Think(who As Person, ids As Integer(), how As Manner, seed As Integer, limit As Integer, ct As CancellationToken) As List(Of Long)
-        If _lm Is Nothing Then _lm = Open(If(_lmGpu, "language_model_fp16", "language_model_q4"), _lmGpu)
-        Dim head = who.Cond.Length \ Wide, n = head + 1 + ids.Length + 2
-        Dim x(2 * n * Wide - 1) As Single
-        For b = 0 To 1
-            Dim o = b * n * Wide
-            Array.Copy(who.Cond, 0, x, o, who.Cond.Length)
-            AddRow(x, o + head * Wide, RowMood, CSng(how.Strength))
-            For i = 0 To ids.Length - 1
-                If b = 0 Then AddRow(x, o + (head + 1 + i) * Wide, RowText + ids(i))
-                AddRow(x, o + (head + 1 + i) * Wide, RowTextPos + i)
-            Next
-            For i = n - 2 To n - 1
-                AddRow(x, o + i * Wide, RowSpeech + StartSpeech)
-                AddRow(x, o + i * Wide, RowSpeechPos)
-            Next
-        Next
+        If _lm Is Nothing Then _lm = Open("language_model_q4", False)
+        Dim x = Opening(who, ids, how), n = x.Length \ (2 * Wide)
+
         Dim pastNames = _lm.InputNames.Where(Function(s) s.StartsWith("past")).ToList()
         Dim inNames = {"inputs_embeds", "attention_mask"}.Concat(pastNames).ToList(), outNames = {"logits"}.Concat(pastNames.Select(Function(s) s.Replace("past_key_values", "present"))).ToList()
         Dim half = _lm.InputMetadata(pastNames(0)).ElementDataType = TensorElementType.Float16
@@ -271,6 +365,26 @@ Public Class Actor
             End Try
         End Using
         Return res
+    End Function
+
+    ''' <summary>What the model gets before the first sound: the voice, the mood and the text; the second reading has no text.</summary>
+    Private Function Opening(who As Person, ids As Integer(), how As Manner) As Single()
+        Dim head = who.Cond.Length \ Wide, n = head + 1 + ids.Length + 2
+        Dim x(2 * n * Wide - 1) As Single
+        For b = 0 To 1
+            Dim o = b * n * Wide
+            Array.Copy(who.Cond, 0, x, o, who.Cond.Length)
+            AddRow(x, o + head * Wide, RowMood, CSng(how.Strength))
+            For i = 0 To ids.Length - 1
+                If b = 0 Then AddRow(x, o + (head + 1 + i) * Wide, RowText + ids(i))
+                AddRow(x, o + (head + 1 + i) * Wide, RowTextPos + i)
+            Next
+            For i = n - 2 To n - 1
+                AddRow(x, o + i * Wide, RowSpeech + StartSpeech)
+                AddRow(x, o + i * Wide, RowSpeechPos)
+            Next
+        Next
+        Return x
     End Function
 
     ''' <summary>Scores after the last position, for both readings.</summary>
@@ -323,6 +437,9 @@ Public Class Actor
                                    _sound.Dispose()
                                End Sub)
             End If
+            For Each v In _memory : v.Dispose() : Next
+            _memory.Clear()
+            _cardRoom?.Dispose()
             _enc?.Dispose() : _lm?.Dispose() : _dec?.Dispose() : _cpu.Dispose()
             _enc = Nothing : _lm = Nothing : _dec = Nothing
         End SyncLock

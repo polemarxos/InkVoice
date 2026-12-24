@@ -37,6 +37,13 @@ End Class
 
 ''' <summary>Lists the graphics cards in the order DirectML numbers them.</summary>
 Public Module Gpu
+    ''' <summary>For tests on computers without a card: puts Windows' own software card in place of a real one.</summary>
+    Public Property Stand As Action(Of Microsoft.ML.OnnxRuntime.SessionOptions)
+
+    Public Sub Attach(options As Microsoft.ML.OnnxRuntime.SessionOptions, card As GpuInfo)
+        If Stand IsNot Nothing Then Stand.Invoke(options) Else options.AppendExecutionProvider_DML(card.Index)
+    End Sub
+
     <StructLayout(LayoutKind.Sequential, CharSet:=CharSet.Unicode)>
     Private Structure AdapterDesc
         <MarshalAs(UnmanagedType.ByValTStr, SizeConst:=128)> Public Description As String

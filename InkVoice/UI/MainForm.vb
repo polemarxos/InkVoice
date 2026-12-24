@@ -975,7 +975,8 @@ Public Class MainForm
             End Try
             Close()
         Catch ex As Exception
-            Log.Write("Update", ex)
+            ' no internet, or a firewall that has not been answered yet: not worth a page in the log
+            If TypeOf ex Is Net.Http.HttpRequestException Then Log.Write("Could not look for an update: " & ex.Message) Else Log.Write("Update", ex)
             If Not IsDisposed Then ShowState()
         End Try
     End Sub

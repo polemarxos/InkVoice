@@ -426,4 +426,10 @@ Public Class ActTests
         Assert.False(OwnVoices.IsOwn(o.Voice))
         Assert.Equal("x", OwnVoices.Name("own:x.wav"))
     End Sub
+
+    <Fact>
+    Public Sub Names_of_scanner_files_are_not_chapters()
+        For Each t In {"2013_01_25_20_21_18", "IMG_0012", "scan0001.jpg", "Σάρωση 20130125"} : Assert.True(PagesReader.LooksLikeFile(t), t) : Next
+        For Each t In {"1", "12", "Κεφάλαιο 1", "1984", "Chapter 12: 1821", "Το 1922"} : Assert.False(PagesReader.LooksLikeFile(t) AndAlso t.Length > 4, t) : Next
+    End Sub
 End Class

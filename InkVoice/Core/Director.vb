@@ -179,7 +179,7 @@ Public Class Director
             End If
             NativeLibraryConfig.All.WithLibrary(Path.Combine(dir, "llama.dll"), Nothing)
         End If
-        If Not _native Then NativeLibraryConfig.All.WithLogCallback(Sub(l, m) If l = LLamaLogLevel.Error Then Log.Write("llama: " & m.Trim()))
+        If Not _native Then NativeLibraryConfig.All.WithLogCallback(Sub(l, m) If l = LLamaLogLevel.Error OrElse m.Contains("offloaded") Then Log.Write("llama: " & m.Trim()))
         _native = True
         If gpu IsNot Nothing Then cards = 99
         Dim file_ = Asset.ById("director").Target()
@@ -197,7 +197,8 @@ Public Class Director
 
     Private Function Ask(prompt As String, grammar_ As String, max As Integer, line As Action, ct As CancellationToken) As String
         Dim sb As New StringBuilder
-        Using pipe As New GreedySamplingPipeline With {.Grammar = New Grammar(grammar_, "root")}
+        ' always the best word; the grammar looks at a few words first, not at the whole dictionary for every one
+        Using pipe As New DefaultSamplingPipeline With {.Temperature = 0, .TopK = 40, .TopP = 1, .MinP = 0, .TypicalP = 1, .RepeatPenalty = 1, .Grammar = New Grammar(grammar_, "root"), .GrammarOptimization = DefaultSamplingPipeline.GrammarOptimizationMode.Extended}
             Dim ex As New StatelessExecutor(_weights, _params)
             Dim e = ex.InferAsync("<|turn>user" & vbLf & prompt & "<turn|>" & vbLf & "<|turn>model" & vbLf, New InferenceParams With {.MaxTokens = max, .AntiPrompts = {"<turn|>"}, .SamplingPipeline = pipe}, ct).GetAsyncEnumerator(ct)
             Try
@@ -246,6 +247,7 @@ Public Class Director
 
     ''' <summary>Decides about every act that has no decision yet.</summary>
     Public Sub Direct(chapters As IList(Of List(Of Act)), cast As List(Of CastMember), narrator As String, report As Action(Of Double), ct As CancellationToken)
+        Dim clock = Stopwatch.StartNew()
         Dim total = chapters.Sum(Function(c) c.Where(Function(a) Not a.Done).Count()), done = 0
         For Each acts In chapters
             Dim i = 0
@@ -265,6 +267,7 @@ Public Class Director
                 i = z + 1
             End While
         Next
+        If done > 0 Then Log.Write($"The director went through {done} lines in {clock.Elapsed.TotalSeconds:0} s")
         GiveVoices(cast, narrator)
     End Sub
 

@@ -85,6 +85,16 @@ Public Class Stage
         End Try
     End Sub
 
+    Private _lines, _again, _bad As Integer
+    Private _seconds, _hearing As Double
+    Private ReadOnly _whole As Stopwatch = Stopwatch.StartNew()
+
+    ''' <summary>Now and then a line in the log about where the time goes.</summary>
+    Private Sub Note()
+        If _lines <> 5 AndAlso _lines Mod 50 <> 0 Then Return
+        Log.Write($"Live narration after {_lines} lines: {_seconds:0} s of sound in {_whole.Elapsed.TotalSeconds:0} s; words {_actor.Think_:0} s on {If(_actor.Device, "the processor")}, sound {_actor.Sound_:0} s on {If(_actor.SoundDevice, "the processor")}, listening {_hearing:0} s; {_again} said again, {_bad} by the plain voice")
+    End Sub
+
     Public ReadOnly Property Device As String
         Get
             Return _actor.Device
@@ -128,21 +138,30 @@ Public Class Stage
             _actor.EndOfMeeting()
         End If
         Dim wanted = Ear.Sound(p.Text, _greek), best As Single() = Nothing, bestMark = -1.0
+        _lines += 1
         For i = 0 To Tries - 1
+            If i > 0 Then _again += 1
             ct.ThrowIfCancellationRequested()
             Dim s = _actor.Speak(p.Text, _lang, p.Voice, p.How, seed + i * 7919, ct)
             Dim seconds = s.Length / CDbl(Actor.Rate), mark = 0.0
             If s.Length > 0 AndAlso seconds < 3 + p.Text.Length * 0.16 Then
                 If _ear Is Nothing Then Return Louder(s, p.Gain)
+                Dim t = Stopwatch.StartNew()
                 mark = Ear.Match(wanted, Ear.Sound(_ear.Hear(s, Actor.Rate, _lang, ct), _greek))
+                _hearing += t.Elapsed.TotalSeconds
             End If
             If mark > bestMark Then bestMark = mark : best = s
             If mark >= Good Then Exit For
         Next
         If bestMark < Poor Then
+            _bad += 1
+            ' a card that never gets a line right is not to be trusted
+            If _bad >= 4 AndAlso _bad = _lines AndAlso _actor.Device IsNot Nothing Then _actor.LeaveCard(New InvalidDataException("no line could be understood"))
             Log.Write($"The expressive voice could not say this ({bestMark:0.00}), the plain voice does: {p.Text}")
             best = Slower(_voice.Speak(p.Text, _lang, If(Voice.Ids.Contains(p.Voice), p.Voice, "F1"), 8, 1.05, seed), _voice.Rate)
         End If
+        _seconds += best.Length / CDbl(Actor.Rate)
+        Note()
         Return Louder(best, p.Gain)
     End Function
 

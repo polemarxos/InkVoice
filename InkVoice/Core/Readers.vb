@@ -66,7 +66,10 @@ Public Module Reader
         b.Title = Clean(b.Title)
         b.Author = Clean(b.Author)
         If b.Title = "" OrElse Regex.IsMatch(b.Title, "^(untitled|microsoft word|document\d*|unknown|χωρίς τίτλο)", RegexOptions.IgnoreCase) Then
-            b.Title = Clean(Path.GetFileNameWithoutExtension(first).Replace("_", " "))
+            Dim name = Path.GetFileNameWithoutExtension(first).Replace("_", " ")
+            ' "1-Το-σπίτι-των-νεκρών"
+            If Not name.Contains(" "c) AndAlso name.Where(Function(c) c = "-"c).Count() >= 2 Then name = name.Replace("-", " ")
+            b.Title = Clean(name)
             ' "Author - Title.pdf"
             Dim m = Regex.Match(b.Title, "^(.{3,60}?)\s+[-–—]\s+(.{2,})$")
             If m.Success AndAlso b.Author = "" Then b.Author = m.Groups(1).Value : b.Title = m.Groups(2).Value

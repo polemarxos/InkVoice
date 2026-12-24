@@ -441,6 +441,10 @@ Public Module PagesReader
         End SyncLock
     End Function
 
+    Public Function LooksLikeFile(title As String) As Boolean
+        Return Regex.IsMatch(title, "\.(jpe?g|png|tiff?|bmp|pdf|djvu)$", RegexOptions.IgnoreCase) OrElse Regex.IsMatch(title, "^(?:img|image|scan|page|dsc|εικόνα|σάρωση)?[\s_-]*\d{3,}[\d\s_.:-]*$", RegexOptions.IgnoreCase) AndAlso title.Where(Function(c) Char.IsDigit(c)).Count() >= 4
+    End Function
+
     Private Function Bookmarks(doc As IntPtr, blocks As List(Of Block)) As List(Of TocEntry)
         Dim found As New List(Of (Title As String, Page As Integer, Depth As Integer))
         SyncLock PdfGate
@@ -464,6 +468,8 @@ Public Module PagesReader
                    End Sub
             walk(IntPtr.Zero, 1)
         End SyncLock
+        ' names of the scanner's files ("2013_01_25_20_21_18", "IMG_0012.jpg") say nothing about the book
+        If found.Where(Function(f) LooksLikeFile(f.Title)).Count() > found.Count * 0.5 Then Return Nothing
         If found.Where(Function(f) f.Depth = 1).Count() >= 5 Then found = found.Where(Function(f) f.Depth = 1).ToList()
         If found.Count < 2 Then Return Nothing
         Dim key = Function(s As String) Regex.Replace(Numbers.StripAccents(s).ToUpperInvariant(), "[^\p{L}\d]", "")

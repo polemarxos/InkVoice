@@ -51,6 +51,20 @@ Public Module Tester
         Catch ex As Exception
             Say(False, ex.ToString())
         End Try
+        If opts.Contains("card") Then
+            Try
+                Dim run = Task.Run(Sub()
+                                       If Not opts.Contains("nonet") Then Downloader.EnsureAsync(Asset.ForLive(True).Where(Function(i) i <> "director" AndAlso Not i.StartsWith("llama")).Append("whisper-cpu").ToArray(), Nothing, CancellationToken.None).GetAwaiter().GetResult()
+                                       OnCard()
+                                   End Sub)
+                While Not run.IsCompleted : Wait(200) : End While
+                run.GetAwaiter().GetResult()
+            Catch ex As Exception
+                Say(False, "on the card: " & ex.ToString())
+            End Try
+            Say(True, "finished")
+            Return
+        End If
         If opts.Contains("live") Then
             Try
                 Dim run = Task.Run(Sub()
@@ -76,6 +90,31 @@ Public Module Tester
             End Try
         Next
         Say(True, "finished")
+    End Sub
+
+    ''' <summary>The expressive voice on DirectML, line by line.</summary>
+    Private Sub OnCard()
+        Dim missing = Asset.Missing(Asset.ForLive(True).Where(Function(i) i <> "director" AndAlso Not i.StartsWith("llama") AndAlso i <> "whisper-gpu"))
+        Say(missing.Count = 0, "files for the card are in place " & String.Join(", ", missing.Select(Function(a) a.Id)))
+        SoftCard.Use()
+        Dim sample As Single()
+        Using v As New Voice(Path.Combine(Paths.Tools, "voice"))
+            Dim s = v.Speak("Η νύχτα έπεσε γρήγορα πάνω από το χωριό. Κανείς δεν μιλούσε, μα όλοι ήξεραν πως κάτι είχε αλλάξει για πάντα.", "el", "F1", 8, 1.0, 11)
+            sample = Enumerable.Range(0, CInt(s.LongLength * Actor.Rate \ v.Rate)).Select(Function(i) s(CInt(Math.Min(s.Length - 1, i * CLng(v.Rate) \ Actor.Rate)))).ToArray()
+        End Using
+        Using a As New Actor(Path.Combine(Paths.Tools, "actor"), New GpuInfo With {.Name = "software card"}), ear As New Ear(False)
+            a.Meet("F1", sample)
+            a.EndOfMeeting()
+            Dim n = 0
+            For Each line In {"Η Κατερίνα άνοιξε αργά την πόρτα.", "Ποιος είναι εκεί; ρώτησε ο Στάθης.", "Κανείς δεν απάντησε εκείνο το βράδυ."}
+                Dim words0 = a.Think_, sound0 = a.Sound_
+                Dim w = a.Speak(line, "el", "F1", New Manner With {.Strength = 0.5, .Hold = 0.5}, 5, CancellationToken.None)
+                n += 1
+                File.WriteAllBytes(Path.Combine(_out, $"card-{n}.wav"), Wav.Make(w, Actor.Rate))
+                Dim heard = ear.Hear(w, Actor.Rate, "el", CancellationToken.None), mark = Ear.Match(Ear.Sound(line, Nothing), Ear.Sound(heard, Nothing))
+                Say(a.Device IsNot Nothing AndAlso a.SoundDevice IsNot Nothing AndAlso mark > 0.6, $"on the card, line {n}: {w.Length / Actor.Rate:0.0} s of sound, words {a.Think_ - words0:0.0} s on {If(a.Device, "processor")}, sound {a.Sound_ - sound0:0.0} s on {If(a.SoundDevice, "processor")}, {mark:0.00} '{heard}'")
+            Next
+        End Using
     End Sub
 
     ''' <summary>A very small book through the whole of live narration. Needs the big downloads, so it is not part of the usual test.</summary>
