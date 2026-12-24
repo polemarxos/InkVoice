@@ -14,7 +14,7 @@ Turns books into audiobooks on your own Windows computer. Nothing is uploaded.
 - 10 voices, speed, pauses, your own pronunciations; the text and the chapters can be edited first
 - Greek and English interface, dark and light
 
-At first use it downloads the voices (about 400 MB) and FFmpeg into the `tools` folder next to the app. Live narration downloads about 7 GB more, only if you choose it, and really needs a graphics card: on a processor every hour of audio takes many hours.
+At first use it downloads the voices (about 400 MB) and FFmpeg into the `tools` folder next to the app. Live narration downloads about 7 GB more, only if you choose it, and really needs a graphics card (DirectX 12, 6 GB or more is best): on a processor every hour of audio takes many hours.
 
 Copy-protected (DRM) books can't be opened. Use only your own voice as a sample, or the voice of someone who agreed. Only make audiobooks of books you are allowed to copy, and say that the voice is synthetic when you share one.
 
