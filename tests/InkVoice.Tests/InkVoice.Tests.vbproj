@@ -18,6 +18,7 @@
     <PackageReference Include="LLamaSharp.Backend.Cpu" Version="1.1.2" />
     <PackageReference Include="Whisper.net.Runtime" Version="1.9.6" />
     <PackageReference Include="bblanchon.PDFium.Linux" Version="162.0.8230" />
+    <PackageReference Include="bblanchon.PDFium.Win32" Version="162.0.8230" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\..\InkVoice\Core\*.vb" LinkBase="Core" />

@@ -53,7 +53,10 @@ Public Module Tester
         End Try
         If opts.Contains("live") Then
             Try
-                Dim run = Task.Run(Sub() Live())
+                Dim run = Task.Run(Sub()
+                                       If Not opts.Contains("nonet") Then Downloader.EnsureAsync(Asset.ForLive(False), Nothing, CancellationToken.None).GetAwaiter().GetResult()
+                                       Live()
+                                   End Sub)
                 While Not run.IsCompleted : Wait(200) : End While
                 run.GetAwaiter().GetResult()
             Catch ex As Exception
