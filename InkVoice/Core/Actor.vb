@@ -258,7 +258,7 @@ Public Class Actor
         If _lm Is Nothing Then
             CardModel(_dir)
             _lm = Open("language_model_card", True)
-            _runner = New CardRunner(_lm)
+            _runner = New CardRunner(_lm, Path.Combine(_dir, "language_model_fp16.onnx_data"))
             _head = Nothing
         End If
         Dim rows = Opening(who, ids, how), n = rows.Length \ (2 * Wide), head = who.Cond.Length \ Wide
@@ -427,41 +427,82 @@ Public Class Actor
     End Sub
 End Class
 
-''' <summary>The model with fixed sizes and its memory on the card. Input, Scores: two readings, one position.</summary>
+''' <summary>
+''' The model for cards and what it remembers. Every size is fixed. Input and Scores: two readings, one position.
+''' </summary>
 Public Class CardRunner
     Implements IDisposable
 
     ''' <summary>How many positions fit: voice, text and sounds of one line.</summary>
     Public Const Room As Integer = 1280
+    ' where the angles are in language_model_fp16.onnx_data
+    Private Const Cosines As Long = 6293504, Sines As Long = 14682112
     Public ReadOnly Input(2 * 1024 - 1) As Single
     Public ReadOnly Scores(2 * 8194 - 1) As Single
-    Private ReadOnly _place(1) As Long, _filled(1) As Integer
+    Private ReadOnly _place(1) As Long, _filled(1) As Integer, _cos(31), _sin(31), _mask(Room - 1) As Float16, _hot(Room - 1) As Boolean
+    Private ReadOnly _allCos, _allSin As Float16()
     Private ReadOnly _model As InferenceSession
     Private ReadOnly _allocator As OrtAllocator
     Private ReadOnly _own As New List(Of IDisposable)
-    Private ReadOnly _ins, _outs As List(Of OrtValue)
+    Private ReadOnly _sides As New List(Of (Ins As List(Of OrtValue), Outs As List(Of OrtValue)))
     Private ReadOnly _inNames, _outNames As List(Of String)
     Private ReadOnly _run As New RunOptions
+    Private _turn As Integer
 
-    Public Sub New(model As InferenceSession)
+    Public Sub New(model As InferenceSession, weights As String)
         _model = model
-        Dim past = model.InputNames.Where(Function(s) s.StartsWith("past")).ToList()
+        _allCos = Angles(weights, Cosines)
+        _allSin = Angles(weights, Sines)
+        Dim past = model.InputNames.Where(Function(s) s.StartsWith("past")).OrderBy(Function(s) s).ToList()
         Using info As New OrtMemoryInfo("DML", OrtAllocatorType.DeviceAllocator, 0, OrtMemType.Default)
             _allocator = New OrtAllocator(model, info)
         End Using
-        Dim memory = past.Select(Function(p) OrtValue.CreateAllocatedTensorValue(_allocator, TensorElementType.Float16, New Long() {2, 16, Room, 64})).ToList()
-        _ins = {OrtValue.CreateTensorValueFromMemory(Input, New Long() {2, 1, 1024}), OrtValue.CreateTensorValueFromMemory(_place, New Long() {2, 1}), OrtValue.CreateTensorValueFromMemory(_filled, New Long() {2})}.Concat(memory).ToList()
-        _outs = {OrtValue.CreateTensorValueFromMemory(Scores, New Long() {2, 1, 8194})}.Concat(memory).ToList()
-        _inNames = {"inputs_embeds", "position", "filled"}.Concat(past).ToList()
+        Dim given As New Dictionary(Of String, OrtValue) From {
+            {"inputs_embeds", OrtValue.CreateTensorValueFromMemory(Input, New Long() {2, 1, 1024})}, {"position", OrtValue.CreateTensorValueFromMemory(_place, New Long() {2, 1})}, {"filled", OrtValue.CreateTensorValueFromMemory(_filled, New Long() {2})},
+            {"cos", OrtValue.CreateTensorValueFromMemory(_cos, New Long() {1, 1, 1, 32})}, {"sin", OrtValue.CreateTensorValueFromMemory(_sin, New Long() {1, 1, 1, 32})},
+            {"hot", OrtValue.CreateTensorValueFromMemory(_hot, New Long() {1, 1, Room, 1})}, {"mask", OrtValue.CreateTensorValueFromMemory(_mask, New Long() {1, 1, 1, Room})}}
+        Dim scores_ = OrtValue.CreateTensorValueFromMemory(Scores, New Long() {2, 1, 8194})
+        _own.AddRange(given.Values)
+        _own.Add(scores_)
+        ' the model reads one memory and writes the other, and the next time the other way round
+        Dim make = Function() past.Select(Function(p)
+                                              Dim v = OrtValue.CreateAllocatedTensorValue(_allocator, TensorElementType.Float16, New Long() {2, 16, Room, 64})
+                                              _own.Add(v)
+                                              Return v
+                                          End Function).ToList()
+        Dim small = given.Keys.Where(Function(k) model.InputMetadata.ContainsKey(k)).ToList()
+        Dim one = make(), two = If(small.Contains("filled"), one, make())
+        For Each s In {(one, two), (two, one)}
+            _sides.Add((small.Select(Function(k) given(k)).Concat(s.Item1).ToList(), {scores_}.Concat(s.Item2).ToList()))
+        Next
+        _inNames = small.Concat(past).ToList()
         _outNames = {"logits"}.Concat(past.Select(Function(s) s.Replace("past_key_values", "present"))).ToList()
-        _own.AddRange(_ins)
-        _own.Add(_outs(0))
     End Sub
 
+    Private Shared Function Angles(file_ As String, offset As Long) As Float16()
+        Dim b(Room * 64 - 1) As Byte, r(Room * 32 - 1) As Float16
+        Using f = File.OpenRead(file_)
+            f.Position = offset
+            f.ReadExactly(b, 0, b.Length)
+        End Using
+        For i = 0 To r.Length - 1 : r(i) = New Float16(BitConverter.ToUInt16(b, i * 2)) : Next
+        Return r
+    End Function
+
+    ''' <summary>Everything before this position must have been given already.</summary>
     Public Sub Go(at As Integer)
         _place(0) = at : _place(1) = at
         _filled(0) = at : _filled(1) = at
-        _model.Run(_run, _inNames, _ins, _outNames, _outs)
+        Array.Copy(_allCos, at * 32, _cos, 0, 32)
+        Array.Copy(_allSin, at * 32, _sin, 0, 32)
+        Dim never = New Float16(&HF0E2US) ' -10000
+        For i = 0 To Room - 1
+            _mask(i) = If(i <= at, New Float16(0US), never)
+            _hot(i) = i = at
+        Next
+        Dim s = _sides(_turn)
+        _turn = 1 - _turn
+        _model.Run(_run, _inNames, s.Ins, _outNames, s.Outs)
     End Sub
 
     Public Sub Dispose() Implements IDisposable.Dispose
