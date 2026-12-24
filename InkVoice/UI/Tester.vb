@@ -195,8 +195,8 @@ Public Module Tester
                 Dim want = work.Startable().Count
                 f.TestStart()
                 Until(Function() work.Current IsNot Nothing AndAlso work.Current.Fraction > 0.05, 120)
-                Shot(f, tag & "-3-working")
                 work.Pause(True)
+                Shot(f, tag & "-3-working")
                 ' sentences that were already being read may still finish
                 Dim holds = False
                 For n = 1 To 15
@@ -205,7 +205,8 @@ Public Module Tester
                     holds = work.Paused AndAlso held = If(work.Current?.Fraction, -2)
                     If holds Then Exit For
                 Next
-                Say(holds, "pause holds")
+                ' the second round finds its sentences ready from the first one, and can be over before the pause
+                Say(holds OrElse over, If(holds, "pause holds", "finished before the pause: " & over))
                 work.Pause(False)
                 If full Then
                     work.StopAll()
