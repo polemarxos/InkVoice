@@ -101,10 +101,13 @@ Public Module Tester
                 so.AddFreeDimensionOverrideByName("take", Stepper.CardTake)
                 If k = 1 Then so.EnableMemoryPattern = False : Gpu.Attach(so, Nothing)
                 clock.Restart()
-                Dim one = New Microsoft.ML.OnnxRuntime.InferenceSession(Actor.StepModel(dir, Actor.PatchFile), so)
-                Say(True, $"first model on the {names(k)} opened in {clock.Elapsed.TotalSeconds:0.0} s")
-                runs(k) = New Stepper(one, New Microsoft.ML.OnnxRuntime.InferenceSession(Actor.StepModel(dir, Actor.WordFile), so), 2, Stepper.CardTake, k = 1)
-                Say(True, $"both models on the {names(k)} opened in {clock.Elapsed.TotalSeconds:0.0} s")
+                Dim parts As New List(Of Microsoft.ML.OnnxRuntime.InferenceSession)
+                For Each p In Actor.Parts
+                    clock.Restart()
+                    parts.Add(New Microsoft.ML.OnnxRuntime.InferenceSession(Actor.StepModel(dir, p), so))
+                    Say(True, $"{p} on the {names(k)} opened in {clock.Elapsed.TotalSeconds:0.0} s")
+                Next
+                runs(k) = New Stepper(parts.ToArray(), 2, Stepper.CardTake, k = 1)
             End Using
             ' lines of different lengths: the two must not disturb each other
             lines_(k) = {20, 7}.Select(Function(n) New Actor.Line(Enumerable.Range(0, n * 2048).Select(Function(j) CSng(0.4 * Math.Sin(j * 0.37 + n))).ToArray(), 5, "x", 2, n, 100, CancellationToken.None)).ToArray()

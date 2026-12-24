@@ -132,9 +132,26 @@ Public Module Moods
         Return If(Lang.Greek, id, All.FirstOrDefault(Function(m) m.Id = id).En)
     End Function
 
+    ''' <summary>
+    ''' The mood in a few English words, which the voice follows without reading them. "slow pace" matters: without it the voice
+    ''' speaks Greek faster than an audiobook should.
+    ''' </summary>
     Public Function Manner(a As Act) As Manner
-        Return New Manner With {.Style = "", .Guide = 2}
+        Dim strong = a.Level >= 4, soft = a.Level = 1, s As String
+        Select Case a.Mood
+            Case "ήρεμο" : s = If(a.Speech, "calm, gentle, slow pace", "calm storyteller, slow pace")
+            Case "χαρά" : s = If(strong, "very happy, excited, slow pace", If(a.Speech, "happy, cheerful, slow pace", "cheerful storyteller, slow pace"))
+            Case "λύπη" : s = If(strong AndAlso a.Speech, "crying, very sad, slow pace", If(a.Speech, "sad, slow, quiet voice", "sad storyteller, slow pace"))
+            Case "φόβος" : s = If(strong, "terrified, trembling voice", If(a.Speech, "scared, trembling voice", "suspenseful storyteller, slow pace"))
+            Case "θυμός" : s = If(strong, "angry, shouting", If(a.Speech, "annoyed, tense, slow pace", "serious storyteller, slow pace"))
+            Case "αγωνία" : s = If(a.Speech, "worried, slow pace", "suspenseful storyteller, slow pace")
+            Case "τρυφερότητα" : s = If(a.Speech, "tender, gentle, slow pace", "warm storyteller, slow pace")
+            Case "έκπληξη" : s = If(a.Speech, "surprised, amazed, slow pace", "surprised storyteller, slow pace")
+            Case Else : s = If(a.Speech, "natural, relaxed, slow pace", Plain)
+        End Select
+        Return New Manner With {.Style = If(soft AndAlso Not s.Contains("quiet"), s & ", soft voice", s), .Guide = 2}
     End Function
+    Public Const Plain As String = "calm storyteller, slow pace"
 
     ''' <summary>Louder or softer than the rest, as a factor.</summary>
     Public Function Loudness(a As Act) As Double

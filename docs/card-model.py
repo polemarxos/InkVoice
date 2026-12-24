@@ -1,6 +1,7 @@
 # Makes the fast form of VoxCPM2 for a graphics card, out of danyalmalik/VoxCPM2-ONNX-WebGPU:
-#   python card-model.py <folder with the .onnx files> <folder for card-sound.onnx and card-words.onnx>
-# Both work on several lines at once. card-sound finds the next patch of sound (local diffusion, 9 steps), card-words reads it and up to
+#   python card-model.py <folder with the .onnx files> <folder for the three files>
+# Both work on several lines at once. card-sound finds the next patch of sound (local diffusion, 9 rounds),
+# card-patch turns it into a word for the language part, and card-words reads that word or up to
 # "take" positions of text or sample for the lines that are being prepared. All sizes are fixed ("lines" and "take" are set when the app
 # opens the file), because a card prepares itself anew for every new size. The weights stay in the original files.
 import sys,math,mmap,hashlib,numpy as np,onnx,onnxruntime as ort
@@ -82,20 +83,19 @@ TT=times()
 both=lambda x:N('Concat',[x,x],axis=0)
 mu=N('Concat',[dit.lin('lm_hidden',dit.named('lm_to_dit'),'m.lm_to_dit_proj.bias'),dit.lin('residual_hidden',dit.named('res_to_dit'),'m.res_to_dit_proj.bias')],axis=1)
 pr=[n for n in dit.q if n not in D]; inp,cop,oup=[[n for n in pr if x in n.name and 'dit_proj' not in n.name][0] for x in('/in_proj','cond_proj','/out_proj')]
-mu2=N('Concat',[mu,N('Mul',[mu,C(0.)])],axis=0); cond=both(dit.lin('before',cop,P+'cond_proj.bias')); x='noise'; R11=small(11)
+mu2=N('Concat',[mu,N('Mul',[mu,C(0.)])],axis=0); cond=both(dit.lin('before',cop,P+'cond_proj.bias'))
 zero=N('Mul',[N('Slice',[mu2,C([0],'i8'),C([1],'i8'),C([1],'i8')]),C(0.)])
-for k in range(1,STEPS):
-    tt=N('Add',[zero,C(TT[k-1][None,None])]); y=N('Concat',[mu2,tt,cond,both(dit.lin(x,inp,P+'in_proj.bias'))],axis=1)
-    y=layers(y,dit,D,P+'decoder.',1024,R11); y=N('Slice',[y,C([7],'i8'),C([11],'i8'),C([1],'i8')]); y=dit.lin(y,oup,P+'out_proj.bias')
-    o=[nm('v'),nm('v')]; nodes.append(h.make_node('Split',[y],o,o[0],axis=0,num_outputs=2)); a,b=o
-    st=N('Div',[N('ReduceSum',[N('Mul',[a,b]),C([1,2],'i8')],keepdims=1),N('Add',[N('ReduceSum',[N('Mul',[b,b]),C([1,2],'i8')],keepdims=1),C(1e-8)])]); b=N('Mul',[b,st])
-    v=N('Add',[b,N('Mul',[N('Sub',[a,b]),'guide'])]); x=N('Sub',[x,N('Mul',[v,C(ts[k]-ts[k+1])])])
-nodes.append(h.make_node('Identity',[x],['patch']))
+y=N('Concat',[mu2,N('Add',[zero,N('Unsqueeze',[N('Gather',[C(TT),'step'],axis=0),C([1],'i8')])]),cond,both(dit.lin('noise',inp,P+'in_proj.bias'))],axis=1)
+y=layers(y,dit,D,P+'decoder.',1024,small(11)); y=N('Slice',[y,C([7],'i8'),C([11],'i8'),C([1],'i8')]); y=dit.lin(y,oup,P+'out_proj.bias')
+o=[nm('v'),nm('v')]; nodes.append(h.make_node('Split',[y],o,o[0],axis=0,num_outputs=2)); a,b=o
+st=N('Div',[N('ReduceSum',[N('Mul',[a,b]),C([1,2],'i8')],keepdims=1),N('Add',[N('ReduceSum',[N('Mul',[b,b]),C([1,2],'i8')],keepdims=1),C(1e-8)])]); b=N('Mul',[b,st])
+v=N('Add',[b,N('Mul',[N('Sub',[a,b]),'guide'])]); nodes.append(h.make_node('Sub',['noise',N('Mul',[v,N('Unsqueeze',[N('Gather',[C(np.array([[ts[k]-ts[k+1]] for k in range(1,STEPS)],'f4')),'step'],axis=0),C([1],'i8')])])],['patch']))
+save('card-sound.onnx',[vi('noise',F,[n,4,64]),vi('before',F,[n,4,64]),vi('lm_hidden',F,[n,1,2048]),vi('residual_hidden',F,[n,1,2048]),vi('guide',F,[n,1,1]),vi('step',T.INT64,[1])],[vi('patch',F,[n,4,64])])
 # ---- the patch as the next word
 G='m.feat_encoder.'; E=[n for n in fe.q if 'layers' in n.name]; rest=[n for n in fe.q if n not in E]; print([n.name for n in rest],len(E))
 y=fe.lin('patch',[n for n in rest if 'in_proj' in n.name][0],G+'in_proj.bias'); st=C(nh.to_array(fe.t[G+'special_token']).reshape(1,1,1024)); y=N('Concat',[N('Add',[N('Mul',[N('Slice',[y,C([0],'i8'),C([1],'i8'),C([1],'i8')]),C(0.)]),st]),y],axis=1)
 y=layers(y,fe,E,G+'encoder.',1024,small(5)); y=N('Slice',[y,C([0],'i8'),C([1],'i8'),C([1],'i8')]); nodes.append(h.make_node('Identity',[fe.lin(y,[n for n in rest if 'in_proj' not in n.name][0],'m.enc_to_lm_proj.bias')],['word']))
-save('card-sound.onnx',[vi('noise',F,[n,4,64]),vi('before',F,[n,4,64]),vi('lm_hidden',F,[n,1,2048]),vi('residual_hidden',F,[n,1,2048]),vi('guide',F,[n,1,1])],[vi('patch',F,[n,4,64]),vi('word',F,[n,1,2048])])
+save('card-patch.onnx',[vi('patch',F,[n,4,64])],[vi('word',F,[n,1,2048])])
 # ---- the two language parts
 words=N('Add',['given',N('MatMul',['speaks','word'])])
 kv=[]

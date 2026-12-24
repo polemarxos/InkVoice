@@ -27,7 +27,8 @@ Public Class Actor
     Private Const SoundStart As Integer = 101, SampleStart As Integer = 103, SampleEnd As Integer = 104
     ''' <summary>The encoder of samples listens to 6.4 seconds at 16 kHz.</summary>
     Private Const SampleSize As Integer = 102400
-    Public Const PatchFile As String = "card-sound", WordFile As String = "card-words"
+    ''' <summary>One round of finding a patch of sound; the patch as a word for the language part; the language part.</summary>
+    Public Shared ReadOnly Parts As String() = {"card-sound", "card-patch", "card-words"}
     Private Const SoundFile As String = "vae_decoder_q4c8"
 
     Private ReadOnly _dir As String
@@ -92,7 +93,7 @@ Public Class Actor
         End Using
     End Function
 
-    ''' <summary>These two models come with the app and use the big files that were downloaded.</summary>
+    ''' <summary>These models come with the app and use the big files that were downloaded.</summary>
     Public Shared Function StepModel(dir As String, name As String) As String
         Dim f = Path.Combine(dir, name & ".onnx")
         Using st = GetType(Actor).Assembly.GetManifestResourceStream(name & ".onnx"), m As New MemoryStream
@@ -178,8 +179,7 @@ Public Class Actor
         SyncLock _gate
             If _gone Then Throw New OperationCanceledException()
             If _pump IsNot Nothing Then Return _pump
-            StepModel(_dir, PatchFile) : StepModel(_dir, WordFile)
-            _pump = New Pump(New Stepper(Open(PatchFile, _onCard), Open(WordFile, _onCard), If(_onCard, Lines, 1), If(_onCard, Stepper.CardTake, 0), _onCard))
+            _pump = New Pump(New Stepper(Parts.Select(Function(p) StepModel(_dir, p)).ToList().Zip(Parts, Function(f, p) Open(p, _onCard)).ToArray(), If(_onCard, Lines, 1), If(_onCard, Stepper.CardTake, 0), _onCard))
             Return _pump
         End SyncLock
     End Function
@@ -447,17 +447,19 @@ Public Class Stepper
 
     ''' <summary>How many positions fit (sample, text and sounds of one line), and how many of them a card takes at once.</summary>
     Public Const Room As Integer = 512, CardTake As Integer = 16
+    Private Const Rounds As Integer = 9
     Private Const Wide As Integer = Actor.Wide, PatchSize As Integer = Actor.PatchSize, Angles As Integer = 128
     Public ReadOnly Lines As Integer
     Public ReadOnly Patches, Ends As Single()
     Public Take As Integer = CardTake
     Private ReadOnly _noise, _before, _guide, _lm, _residual, _word, _lmNext, _residualNext As Single()
     Private ReadOnly _cos(Room * Angles - 1), _sin(Room * Angles - 1) As Single
-    Private ReadOnly _sound, _model As InferenceSession
+    Private ReadOnly _sound, _patch, _model As InferenceSession
+    Private ReadOnly _round As Long()
     Private ReadOnly _allocator As OrtAllocator
     Private ReadOnly _own As New List(Of IDisposable)
     Private ReadOnly _soundIn As New Dictionary(Of String, OrtValue)
-    Private ReadOnly _soundOut As List(Of OrtValue)
+    Private ReadOnly _patchValue As OrtValue
     Private ReadOnly _wordValue As OrtValue
     Private _speaking As Boolean
     Private ReadOnly _shapes As New Dictionary(Of Integer, Shape)
@@ -485,10 +487,12 @@ Public Class Stepper
 
     ''' <summary>The models belong to the stepper from now on.</summary>
     ''' <param name="take_">Positions per step, or 0 when the model accepts any number.</param>
-    Public Sub New(sound As InferenceSession, model As InferenceSession, lines_ As Integer, take_ As Integer, onCard As Boolean)
-        _sound = sound
-        _model = model
+    Public Sub New(parts As InferenceSession(), lines_ As Integer, take_ As Integer, onCard As Boolean)
+        _sound = parts(0)
+        _patch = parts(1)
+        _model = parts(2)
         Lines = lines_
+        _round = {0L}
         _free = take_ = 0
         ReDim _noise(Lines * PatchSize - 1), _before(Lines * PatchSize - 1), Patches(Lines * PatchSize - 1), _guide(Lines - 1), Ends(Lines * 2 - 1)
         ReDim _word(Lines * Wide - 1), _lm(Lines * Wide - 1), _residual(Lines * Wide - 1), _lmNext(Lines * Wide - 1), _residualNext(Lines * Wide - 1)
@@ -499,9 +503,9 @@ Public Class Stepper
                 _sin(p * Angles + i) = CSng(Math.Sin(p * f)) : _sin(p * Angles + 64 + i) = _sin(p * Angles + i)
             Next
         Next
-        _past = model.InputNames.Where(Function(s) s.StartsWith("past")).ToList()
+        _past = _model.InputNames.Where(Function(s) s.StartsWith("past")).ToList()
         Using info As New OrtMemoryInfo(If(onCard AndAlso Not Gpu.OnProcessor, "DML", "Cpu"), OrtAllocatorType.DeviceAllocator, 0, OrtMemType.Default)
-            _allocator = New OrtAllocator(model, info)
+            _allocator = New OrtAllocator(_model, info)
         End Using
         Dim n = CLng(Lines), dims = New Long() {n, 2, Room, Angles}
         Dim value = Function(a As Single(), d As Long())
@@ -511,7 +515,9 @@ Public Class Stepper
                     End Function
         _soundIn("noise") = value(_noise, {n, 4, 64}) : _soundIn("before") = value(_before, {n, 4, 64}) : _soundIn("lm_hidden") = value(_lm, {n, 1, Wide}) : _soundIn("residual_hidden") = value(_residual, {n, 1, Wide}) : _soundIn("guide") = value(_guide, {n, 1, 1})
         _wordValue = value(_word, {n, 1, Wide})
-        _soundOut = {value(Patches, {n, 4, 64}), _wordValue}.ToList()
+        _patchValue = value(Patches, {n, 4, 64})
+        _soundIn("step") = OrtValue.CreateTensorValueFromMemory(_round, New Long() {1})
+        _own.Add(_soundIn("step"))
         _outs = {value(_lmNext, {n, 1, Wide}), value(_residualNext, {n, 1, Wide}), value(Ends, {n, 1, 2})}.ToList()
         ' the model reads one memory and writes the other, and the next time the other way round
         For k = 0 To 1
@@ -570,7 +576,15 @@ Public Class Stepper
     End Sub
 
     Public Sub Go()
-        If _speaking Then _sound.Run(_run, _soundIn.Keys.ToList(), _soundIn.Values.ToList(), {"patch", "word"}.ToList(), _soundOut)
+        If _speaking Then
+            Dim names = _soundIn.Keys.ToList(), values = _soundIn.Values.ToList(), out = {_patchValue}.ToList(), result = {"patch"}.ToList()
+            For k = 0 To Rounds - 1
+                _round(0) = k
+                If k > 0 Then Array.Copy(Patches, _noise, _noise.Length)
+                _sound.Run(_run, names, values, result, out)
+            Next
+            _patch.Run(_run, result, out, {"word"}.ToList(), {_wordValue}.ToList())
+        End If
         Dim small = _s.Values.Append(New KeyValuePair(Of String, OrtValue)("word", _wordValue)).ToList()
         Dim ins = small.Select(Function(p) p.Value).Concat(If(_zeros, _memory(_turn))).ToList()
         _zeros = Nothing
@@ -585,6 +599,7 @@ Public Class Stepper
         _allocator.Dispose()
         _run.Dispose()
         _sound.Dispose()
+        _patch.Dispose()
         _model.Dispose()
     End Sub
 

@@ -110,7 +110,7 @@ Public Class Script
     Public Function LivePieces(c As Chapter, readTitle As Boolean, narrator As String, cast As IEnumerable(Of CastMember)) As List(Of Piece)
         Dim res As New List(Of Piece)
         If readTitle Then res.AddRange(Pieces(New Chapter With {.Title = c.Title}, True))
-        For Each p In res : p.Voice = narrator : p.How = New Manner With {.Style = "", .Guide = 2} : p.Gain = 1 : Next
+        For Each p In res : p.Voice = narrator : p.How = New Manner With {.Style = Moods.Plain, .Guide = 2} : p.Gain = 1 : Next
         For i = 0 To c.Acts.Count - 1
             Dim a = c.Acts(i), who = If(a.Speech, cast.FirstOrDefault(Function(x) x.Name = a.Who), Nothing)
             Dim voice_ = If(who Is Nothing OrElse who.Voice = "", narrator, who.Voice), first = res.Count
