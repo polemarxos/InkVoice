@@ -482,7 +482,7 @@ Public Class CardRunner
     Private Const Cosines As Long = 6293504, Sines As Long = 14682112
     Public ReadOnly Input(2 * 1024 - 1) As Single
     Public ReadOnly Scores(2 * 8194 - 1) As Single
-    Private ReadOnly _place(1) As Long, _filled(1) As Integer, _cos(31), _sin(31), _mask(Room - 1) As Float16, _hot(Room - 1) As Boolean
+    Private ReadOnly _cos(31), _sin(31), _mask(Room - 1) As Float16, _hot(Room - 1) As Boolean
     Private ReadOnly _allCos, _allSin As Float16()
     Private ReadOnly _model As InferenceSession
     Private ReadOnly _allocator As OrtAllocator
@@ -491,6 +491,7 @@ Public Class CardRunner
     Private ReadOnly _inNames, _outNames As List(Of String)
     Private ReadOnly _run As New RunOptions
     Private _turn As Integer
+    Private _first As List(Of OrtValue)
 
     Public Sub New(model As InferenceSession, weights As String)
         _model = model
@@ -501,7 +502,7 @@ Public Class CardRunner
             _allocator = New OrtAllocator(model, info)
         End Using
         Dim given As New Dictionary(Of String, OrtValue) From {
-            {"inputs_embeds", OrtValue.CreateTensorValueFromMemory(Input, New Long() {2, 1, 1024})}, {"position", OrtValue.CreateTensorValueFromMemory(_place, New Long() {2, 1})}, {"filled", OrtValue.CreateTensorValueFromMemory(_filled, New Long() {2})},
+            {"inputs_embeds", OrtValue.CreateTensorValueFromMemory(Input, New Long() {2, 1, 1024})},
             {"cos", OrtValue.CreateTensorValueFromMemory(_cos, New Long() {1, 1, 1, 32})}, {"sin", OrtValue.CreateTensorValueFromMemory(_sin, New Long() {1, 1, 1, 32})},
             {"hot", OrtValue.CreateTensorValueFromMemory(_hot, New Long() {1, 1, Room, 1})}, {"mask", OrtValue.CreateTensorValueFromMemory(_mask, New Long() {1, 1, 1, Room})}}
         Dim scores_ = OrtValue.CreateTensorValueFromMemory(Scores, New Long() {2, 1, 8194})
@@ -513,11 +514,14 @@ Public Class CardRunner
                                               _own.Add(v)
                                               Return v
                                           End Function).ToList()
-        Dim small = given.Keys.Where(Function(k) model.InputMetadata.ContainsKey(k)).ToList()
-        Dim one = make(), two = If(small.Contains("filled"), one, make())
+        Dim small = given.Keys.ToList(), one = make(), two = make()
         For Each s In {(one, two), (two, one)}
             _sides.Add((small.Select(Function(k) given(k)).Concat(s.Item1).ToList(), {scores_}.Concat(s.Item2).ToList()))
         Next
+        ' new memory holds anything, also "not a number", which would spread: the first step reads zeros instead
+        Dim zeros = OrtValue.CreateTensorValueFromMemory(New Float16(2 * 16 * Room * 64 - 1) {}, New Long() {2, 16, Room, 64})
+        _own.Add(zeros)
+        _first = small.Select(Function(k) given(k)).Concat(past.Select(Function(p) zeros)).ToList()
         _inNames = small.Concat(past).ToList()
         _outNames = {"logits"}.Concat(past.Select(Function(s) s.Replace("past_key_values", "present"))).ToList()
     End Sub
@@ -534,8 +538,7 @@ Public Class CardRunner
 
     ''' <summary>Everything before this position must have been given already.</summary>
     Public Sub Go(at As Integer)
-        _place(0) = at : _place(1) = at
-        _filled(0) = at : _filled(1) = at
+
         Array.Copy(_allCos, at * 32, _cos, 0, 32)
         Array.Copy(_allSin, at * 32, _sin, 0, 32)
         Dim never = New Float16(&HF0E2US) ' -10000
@@ -545,7 +548,8 @@ Public Class CardRunner
         Next
         Dim s = _sides(_turn)
         _turn = 1 - _turn
-        _model.Run(_run, _inNames, s.Ins, _outNames, s.Outs)
+        _model.Run(_run, _inNames, If(_first, s.Ins), _outNames, s.Outs)
+        _first = Nothing
     End Sub
 
     Public Sub Dispose() Implements IDisposable.Dispose
