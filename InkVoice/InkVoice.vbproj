@@ -37,10 +37,10 @@
     <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
   </ItemGroup>
 
-  <!-- linker files of the packages are of no use next to the exe -->
+  <!-- linker and debug files of the packages are of no use next to the exe -->
   <Target Name="NoLibs" AfterTargets="ComputeResolvedFilesToPublishList">
     <ItemGroup>
-      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.lib'" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.lib' Or '%(Extension)' == '.pdb'" />
     </ItemGroup>
   </Target>
 
