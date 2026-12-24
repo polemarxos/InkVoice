@@ -178,6 +178,7 @@ Public Module Tester
             For i = 0 To work.Jobs.Count - 1
                 f.TestSelect(i)
                 Shot(f, tag & "-2-book-" & i)
+                Say(f.TestCutLines() = 0, $"book {i}: {f.TestCutLines()} lines end in the middle of a word")
             Next
             f.TestSelect(0)
             If make Then

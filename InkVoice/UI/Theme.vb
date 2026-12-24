@@ -160,6 +160,7 @@ Public NotInheritable Class Theme
             SetWindowTheme(c.Handle, If(Dark, "DarkMode_Explorer", "Explorer"), Nothing)
         Catch
         End Try
+        If TypeOf c Is TextBox AndAlso DirectCast(c, TextBox).Multiline Then WordBreaks.Attach(DirectCast(c, TextBox))
     End Sub
 
     Public Shared Sub StyleMenu(m As ContextMenuStrip)
@@ -272,4 +273,34 @@ Public Module Icons
         End Using
         g.Restore(state)
     End Sub
+End Module
+
+''' <summary>The edit box of Windows can cut Greek words in the middle at the end of a line; with this it breaks only at spaces.</summary>
+Public Module WordBreaks
+    Private Delegate Function BreakFn(text As IntPtr, at As Integer, count As Integer, code As Integer) As Integer
+    Private Declare Unicode Function SendMessage Lib "user32" Alias "SendMessageW" (h As IntPtr, msg As Integer, w As IntPtr, l As BreakFn) As IntPtr
+    ' Windows keeps only the address, so the delegate has to live as long as the program
+    Private ReadOnly Fn As BreakFn = AddressOf Find
+
+    Public Sub Attach(t As TextBox)
+        SendMessage(t.Handle, &HD0, IntPtr.Zero, Fn)
+    End Sub
+
+    Private Function Find(text As IntPtr, at As Integer, count As Integer, code As Integer) As Integer
+        Dim gap = Function(k As Integer) Char.IsWhiteSpace(ChrW(System.Runtime.InteropServices.Marshal.ReadInt16(text, k * 2) And &HFFFF))
+        If count <= 0 OrElse text = IntPtr.Zero Then Return 0
+        at = Math.Clamp(at, 0, count)
+        Select Case code
+            Case 0 ' the start of this word, or of the one before
+                While at > 0 AndAlso gap(at - 1) : at -= 1 : End While
+                While at > 0 AndAlso Not gap(at - 1) : at -= 1 : End While
+                Return at
+            Case 1 ' the start of the next word
+                While at < count AndAlso Not gap(at) : at += 1 : End While
+                While at < count AndAlso gap(at) : at += 1 : End While
+                Return at
+            Case Else ' is this a space?
+                Return If(at < count AndAlso gap(at), 1, 0)
+        End Select
+    End Function
 End Module

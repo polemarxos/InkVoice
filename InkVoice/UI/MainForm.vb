@@ -1031,6 +1031,15 @@ Public Class MainForm
     Friend Sub TestFont()
         _text.Font = New Font("DejaVu Sans", 10)
     End Sub
+    ''' <summary>Lines on the screen that end in the middle of a word.</summary>
+    Friend Function TestCutLines() As Integer
+        Dim t = _text.Text, n = 0
+        For i = 1 To _text.GetLineFromCharIndex(t.Length)
+            Dim at = _text.GetFirstCharIndexFromLine(i)
+            If at > 0 AndAlso at < t.Length AndAlso Char.IsLetter(t(at - 1)) AndAlso Char.IsLetter(t(at)) Then n += 1
+        Next
+        Return n
+    End Function
     Friend Sub TestChapter(i As Integer)
         _chapters.SelectedIndex = i
     End Sub
