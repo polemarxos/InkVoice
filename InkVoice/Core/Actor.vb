@@ -27,7 +27,8 @@ Public Class Actor
     Private Const SoundStart As Integer = 101, SampleStart As Integer = 103, SampleEnd As Integer = 104
     ''' <summary>The encoder of samples listens to 6.4 seconds at 16 kHz.</summary>
     Private Const SampleSize As Integer = 102400
-    Private Const StepFile As String = "card", SoundFile As String = "vae_decoder_q4c8"
+    Public Const PatchFile As String = "card-sound", WordFile As String = "card-words"
+    Private Const SoundFile As String = "vae_decoder_q4c8"
 
     Private ReadOnly _dir As String
     Private ReadOnly _gpu As GpuInfo
@@ -70,7 +71,7 @@ Public Class Actor
     Private Function Open(name As String, card As Boolean) As InferenceSession
         Dim f = Path.Combine(_dir, name & ".onnx")
         If Not card Then
-            If name <> StepFile Then Return New InferenceSession(f, _cpu)
+            If Not name.StartsWith("card") Then Return New InferenceSession(f, _cpu)
             Using so As New SessionOptions
                 so.IntraOpNumThreads = _cpu.IntraOpNumThreads
                 so.LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR
@@ -82,7 +83,7 @@ Public Class Actor
             so.EnableMemoryPattern = False
             so.ExecutionMode = Microsoft.ML.OnnxRuntime.ExecutionMode.ORT_SEQUENTIAL
             so.LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR
-            If name = StepFile Then
+            If name.StartsWith("card") Then
                 so.AddFreeDimensionOverrideByName("lines", Lines)
                 so.AddFreeDimensionOverrideByName("take", Stepper.CardTake)
             End If
@@ -91,11 +92,11 @@ Public Class Actor
         End Using
     End Function
 
-    ''' <summary>The step model comes with the app and uses the big files that were downloaded.</summary>
-    Public Shared Function StepModel(dir As String) As String
-        Dim f = Path.Combine(dir, StepFile & ".onnx")
-        Using st = GetType(Actor).Assembly.GetManifestResourceStream("card.onnx"), m As New MemoryStream
-            If st Is Nothing Then Throw New InvalidDataException("card.onnx is missing from the app")
+    ''' <summary>These two models come with the app and use the big files that were downloaded.</summary>
+    Public Shared Function StepModel(dir As String, name As String) As String
+        Dim f = Path.Combine(dir, name & ".onnx")
+        Using st = GetType(Actor).Assembly.GetManifestResourceStream(name & ".onnx"), m As New MemoryStream
+            If st Is Nothing Then Throw New InvalidDataException(name & ".onnx is missing from the app")
             st.CopyTo(m)
             If Not File.Exists(f) OrElse Not File.ReadAllBytes(f).AsSpan().SequenceEqual(m.ToArray()) Then File.WriteAllBytes(f, m.ToArray())
         End Using
@@ -177,8 +178,8 @@ Public Class Actor
         SyncLock _gate
             If _gone Then Throw New OperationCanceledException()
             If _pump IsNot Nothing Then Return _pump
-            StepModel(_dir)
-            _pump = New Pump(New Stepper(Open(StepFile, _onCard), If(_onCard, Lines, 1), If(_onCard, Stepper.CardTake, 0), _onCard))
+            StepModel(_dir, PatchFile) : StepModel(_dir, WordFile)
+            _pump = New Pump(New Stepper(Open(PatchFile, _onCard), Open(WordFile, _onCard), If(_onCard, Lines, 1), If(_onCard, Stepper.CardTake, 0), _onCard))
             Return _pump
         End SyncLock
     End Function
@@ -450,14 +451,17 @@ Public Class Stepper
     Public ReadOnly Lines As Integer
     Public ReadOnly Patches, Ends As Single()
     Public Take As Integer = CardTake
-    Private ReadOnly _noise, _before, _guide, _lm, _residual, _lmNext, _residualNext As Single()
+    Private ReadOnly _noise, _before, _guide, _lm, _residual, _word, _lmNext, _residualNext As Single()
     Private ReadOnly _cos(Room * Angles - 1), _sin(Room * Angles - 1) As Single
-    Private ReadOnly _model As InferenceSession
+    Private ReadOnly _sound, _model As InferenceSession
     Private ReadOnly _allocator As OrtAllocator
     Private ReadOnly _own As New List(Of IDisposable)
-    Private ReadOnly _fixed As New Dictionary(Of String, OrtValue)
+    Private ReadOnly _soundIn As New Dictionary(Of String, OrtValue)
+    Private ReadOnly _soundOut As List(Of OrtValue)
+    Private ReadOnly _wordValue As OrtValue
+    Private _speaking As Boolean
     Private ReadOnly _shapes As New Dictionary(Of Integer, Shape)
-    Private ReadOnly _past, _inNames, _outNames As List(Of String)
+    Private ReadOnly _past, _outNames As List(Of String)
     Private ReadOnly _memory(1) As List(Of OrtValue)
     Private ReadOnly _outs As List(Of OrtValue)
     Private ReadOnly _run As New RunOptions
@@ -479,14 +483,15 @@ Public Class Stepper
         End Sub
     End Class
 
-    ''' <summary>The model belongs to the stepper from now on.</summary>
+    ''' <summary>The models belong to the stepper from now on.</summary>
     ''' <param name="take_">Positions per step, or 0 when the model accepts any number.</param>
-    Public Sub New(model As InferenceSession, lines_ As Integer, take_ As Integer, onCard As Boolean)
+    Public Sub New(sound As InferenceSession, model As InferenceSession, lines_ As Integer, take_ As Integer, onCard As Boolean)
+        _sound = sound
         _model = model
         Lines = lines_
         _free = take_ = 0
         ReDim _noise(Lines * PatchSize - 1), _before(Lines * PatchSize - 1), Patches(Lines * PatchSize - 1), _guide(Lines - 1), Ends(Lines * 2 - 1)
-        ReDim _lm(Lines * Wide - 1), _residual(Lines * Wide - 1), _lmNext(Lines * Wide - 1), _residualNext(Lines * Wide - 1)
+        ReDim _word(Lines * Wide - 1), _lm(Lines * Wide - 1), _residual(Lines * Wide - 1), _lmNext(Lines * Wide - 1), _residualNext(Lines * Wide - 1)
         For i = 0 To 63
             Dim f = 1 / Factors(i) / Math.Pow(10000, i / 64.0)
             For p = 0 To Room - 1
@@ -504,8 +509,10 @@ Public Class Stepper
                         _own.Add(v)
                         Return v
                     End Function
-        _fixed("noise") = value(_noise, {n, 4, 64}) : _fixed("before") = value(_before, {n, 4, 64}) : _fixed("lm_hidden") = value(_lm, {n, 1, Wide}) : _fixed("residual_hidden") = value(_residual, {n, 1, Wide}) : _fixed("guide") = value(_guide, {n, 1, 1})
-        _outs = {value(Patches, {n, 4, 64}), value(_lmNext, {n, 1, Wide}), value(_residualNext, {n, 1, Wide}), value(Ends, {n, 1, 2})}.ToList()
+        _soundIn("noise") = value(_noise, {n, 4, 64}) : _soundIn("before") = value(_before, {n, 4, 64}) : _soundIn("lm_hidden") = value(_lm, {n, 1, Wide}) : _soundIn("residual_hidden") = value(_residual, {n, 1, Wide}) : _soundIn("guide") = value(_guide, {n, 1, 1})
+        _wordValue = value(_word, {n, 1, Wide})
+        _soundOut = {value(Patches, {n, 4, 64}), _wordValue}.ToList()
+        _outs = {value(_lmNext, {n, 1, Wide}), value(_residualNext, {n, 1, Wide}), value(Ends, {n, 1, 2})}.ToList()
         ' the model reads one memory and writes the other, and the next time the other way round
         For k = 0 To 1
             _memory(k) = _past.Select(Function(p)
@@ -517,8 +524,7 @@ Public Class Stepper
         ' new memory holds anything, also "not a number", which would spread: the first step reads zeros instead
         Dim zeros = value(New Single(Lines * 2 * Room * Angles - 1) {}, dims)
         _zeros = _past.Select(Function(p) zeros).ToList()
-        _inNames = New List(Of String)
-        _outNames = {"patch", "lm_next", "residual_next", "stop"}.Concat(_past.Select(Function(s) "present" & s.Substring(4))).ToList()
+        _outNames = {"lm_next", "residual_next", "stop"}.Concat(_past.Select(Function(s) "present" & s.Substring(4))).ToList()
     End Sub
     Private ReadOnly _free As Boolean
 
@@ -534,6 +540,7 @@ Public Class Stepper
         Dim s = _s
         Array.Clear(s.Given) : Array.Clear(s.Speaks) : Array.Clear(s.Sound) : Array.Clear(s.Last) : Array.Clear(s.Write) : Array.Clear(s.Hot)
         Array.Fill(s.Mask, -10000.0F)
+        _speaking = False
         For n = 0 To Lines - 1
             Dim l = places(n), at = If(l Is Nothing, Room - Take, l.At), count = 1
             If l IsNot Nothing Then
@@ -544,6 +551,7 @@ Public Class Stepper
                     For k = 0 To count - 1 : s.Sound(n * Take + k) = If(at + k > 0 AndAlso at + k <= l.Sample, 1, 0) : Next
                     Array.Clear(_before, n * PatchSize, PatchSize)
                 Else
+                    _speaking = True
                     s.Speaks(n * Take) = 1
                     s.Sound(n * Take) = 1
                     l.Noise(_noise, n * PatchSize)
@@ -562,7 +570,8 @@ Public Class Stepper
     End Sub
 
     Public Sub Go()
-        Dim small = _fixed.Concat(_s.Values).ToList()
+        If _speaking Then _sound.Run(_run, _soundIn.Keys.ToList(), _soundIn.Values.ToList(), {"patch", "word"}.ToList(), _soundOut)
+        Dim small = _s.Values.Append(New KeyValuePair(Of String, OrtValue)("word", _wordValue)).ToList()
         Dim ins = small.Select(Function(p) p.Value).Concat(If(_zeros, _memory(_turn))).ToList()
         _zeros = Nothing
         _model.Run(_run, small.Select(Function(p) p.Key).Concat(_past).ToList(), ins, _outNames, _outs.Concat(_memory(1 - _turn)).ToList())
@@ -575,6 +584,7 @@ Public Class Stepper
         For Each d In _own : d.Dispose() : Next
         _allocator.Dispose()
         _run.Dispose()
+        _sound.Dispose()
         _model.Dispose()
     End Sub
 

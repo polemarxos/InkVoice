@@ -1,6 +1,6 @@
-# Makes InkVoice/card.onnx, the fast form of VoxCPM2 for a graphics card, out of danyalmalik/VoxCPM2-ONNX-WebGPU:
-#   python card-model.py <folder with the .onnx files> card.onnx
-# One step does everything for several lines at once: the sound patch of the lines that speak (local diffusion, 9 steps), and up to
+# Makes the fast form of VoxCPM2 for a graphics card, out of danyalmalik/VoxCPM2-ONNX-WebGPU:
+#   python card-model.py <folder with the .onnx files> <folder for card-sound.onnx and card-words.onnx>
+# Both work on several lines at once. card-sound finds the next patch of sound (local diffusion, 9 steps), card-words reads it and up to
 # "take" positions of text or sample for the lines that are being prepared. All sizes are fixed ("lines" and "take" are set when the app
 # opens the file), because a card prepares itself anew for every new size. The weights stay in the original files.
 import sys,math,mmap,hashlib,numpy as np,onnx,onnxruntime as ort
@@ -60,6 +60,9 @@ def angles(n):
     a=np.outer(np.arange(n,dtype='f4'),1/fac)*(1/10000**(np.arange(0,128,2,dtype='f4')/128)); a=np.concatenate([a,a],1); return np.cos(a).astype('f4'),np.sin(a).astype('f4')
 dit,fe,lm,br,rl=[Src(x) for x in('dit_step_q4','feat_encoder_q4','base_lm_q4','bridge_q4','residual_lm_q4')]
 small=lambda n:tuple(C(a[None,None]) for a in angles(n))
+vi=h.make_tensor_value_info; n='lines'
+def save(name,I,O):
+    m=h.make_model(h.make_graph(nodes,'card',I,O,list(ini.values())),opset_imports=[h.make_opsetid('',21),h.make_opsetid('com.microsoft',1)],ir_version=10); onnx.save(m,OUT.rstrip('/')+'/'+name); print(name,len(nodes)); nodes.clear(); ini.clear()
 # ---- the sound patch
 P='m.feat_decoder.estimator.'; D=[n for n in dit.q if '/decoder/' in n.name or 'layers' in n.name]; ot=[n.name for n in dit.q if n not in D]; print(ot,len(D))
 s=np.linspace(1,0,STEPS+1,dtype='f4'); ts=s+(np.cos(np.pi*s/2)-1+s)
@@ -91,9 +94,10 @@ nodes.append(h.make_node('Identity',[x],['patch']))
 # ---- the patch as the next word
 G='m.feat_encoder.'; E=[n for n in fe.q if 'layers' in n.name]; rest=[n for n in fe.q if n not in E]; print([n.name for n in rest],len(E))
 y=fe.lin('patch',[n for n in rest if 'in_proj' in n.name][0],G+'in_proj.bias'); st=C(nh.to_array(fe.t[G+'special_token']).reshape(1,1,1024)); y=N('Concat',[N('Add',[N('Mul',[N('Slice',[y,C([0],'i8'),C([1],'i8'),C([1],'i8')]),C(0.)]),st]),y],axis=1)
-y=layers(y,fe,E,G+'encoder.',1024,small(5)); y=N('Slice',[y,C([0],'i8'),C([1],'i8'),C([1],'i8')]); word=fe.lin(y,[n for n in rest if 'in_proj' not in n.name][0],'m.enc_to_lm_proj.bias')
-words=N('Add',['given',N('MatMul',['speaks',word])])
+y=layers(y,fe,E,G+'encoder.',1024,small(5)); y=N('Slice',[y,C([0],'i8'),C([1],'i8'),C([1],'i8')]); nodes.append(h.make_node('Identity',[fe.lin(y,[n for n in rest if 'in_proj' not in n.name][0],'m.enc_to_lm_proj.bias')],['word']))
+save('card-sound.onnx',[vi('noise',F,[n,4,64]),vi('before',F,[n,4,64]),vi('lm_hidden',F,[n,1,2048]),vi('residual_hidden',F,[n,1,2048]),vi('guide',F,[n,1,1])],[vi('patch',F,[n,4,64]),vi('word',F,[n,1,2048])])
 # ---- the two language parts
+words=N('Add',['given',N('MatMul',['speaks','word'])])
 kv=[]
 def cache(pre):
     def f(i,what,new):
@@ -108,9 +112,6 @@ ri=br.lin(N('Concat',[lh,N('Mul',[words,'sound'])],axis=2),fus,'m.fusion_concat_
 rh=layers(ri,rl,rl.q,'lm.',2048,None,cache('b'))
 nodes+= [h.make_node('MatMul',['last',lh],['lm_next']),h.make_node('MatMul',['last',rh],['residual_next'])]
 z=br.lin('lm_next',sp,'m.stop_proj.bias'); nodes.append(h.make_node('Identity',[br.lin(N('Mul',[z,N('Sigmoid',[z])]),sh)],['stop']))
-vi=h.make_tensor_value_info; n='lines'
-I=[vi('noise',F,[n,4,64]),vi('before',F,[n,4,64]),vi('lm_hidden',F,[n,1,2048]),vi('residual_hidden',F,[n,1,2048]),vi('guide',F,[n,1,1]),vi('given',F,[n,'take',2048]),vi('speaks',F,[n,'take',1]),vi('sound',F,[n,'take',1]),vi('last',F,[n,1,'take']),
-   vi('cos',F,[n,1,'take',128]),vi('sin',F,[n,1,'take',128]),vi('mask',F,[n,1,'take',ROOM]),vi('write',F,[n,1,ROOM,'take']),vi('hot',T.BOOL,[n,1,ROOM,1])]+[vi(p,F,[n,2,ROOM,128]) for p,_ in kv]
-O=[vi('patch',F,[n,4,64]),vi('lm_next',F,[n,1,2048]),vi('residual_next',F,[n,1,2048]),vi('stop',F,[n,1,2])]+[vi(o,F,[n,2,ROOM,128]) for _,o in kv]
-m=h.make_model(h.make_graph(nodes,'card',I,O,list(ini.values())),opset_imports=[h.make_opsetid('',21),h.make_opsetid('com.microsoft',1)],ir_version=10); onnx.save(m,OUT)
-import os; print(len(nodes),os.path.getsize(OUT),len(kv))
+save('card-words.onnx',[vi('given',F,[n,'take',2048]),vi('word',F,[n,1,2048]),vi('speaks',F,[n,'take',1]),vi('sound',F,[n,'take',1]),vi('last',F,[n,1,'take']),
+   vi('cos',F,[n,1,'take',128]),vi('sin',F,[n,1,'take',128]),vi('mask',F,[n,1,'take',ROOM]),vi('write',F,[n,1,ROOM,'take']),vi('hot',T.BOOL,[n,1,ROOM,1])]+[vi(p,F,[n,2,ROOM,128]) for p,_ in kv],
+   [vi('lm_next',F,[n,1,2048]),vi('residual_next',F,[n,1,2048]),vi('stop',F,[n,1,2])]+[vi(o,F,[n,2,ROOM,128]) for _,o in kv])

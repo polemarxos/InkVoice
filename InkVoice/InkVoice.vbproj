@@ -35,7 +35,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
-    <EmbeddedResource Include="card.onnx" LogicalName="card.onnx" />
+    <EmbeddedResource Include="card-sound.onnx" LogicalName="card-sound.onnx" />
+    <EmbeddedResource Include="card-words.onnx" LogicalName="card-words.onnx" />
   </ItemGroup>
 
   <!-- linker and debug files of the packages are of no use next to the exe -->
