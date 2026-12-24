@@ -19,4 +19,4 @@ At first use it downloads the voices (about 400 MB) and FFmpeg into the `tools` 
 Copy-protected (DRM) books can't be opened. Use only your own voice as a sample, or the voice of someone who agreed. Only make audiobooks of books you are allowed to copy, and say that the voice is synthetic when you share one.
 
 ## Built with
-Supertonic 3 (voices, Open RAIL-M), Chatterbox Multilingual (expressive voice, MIT), Gemma 4 (director), llama.cpp and LLamaSharp (MIT), Whisper and Whisper.net (listening check, MIT), ONNX Runtime (MIT), DirectML, Tesseract (Apache 2.0), Leptonica (BSD), PDFium (BSD), FFmpeg (GPL build, downloaded separately).
+Supertonic 3 (voices, Open RAIL-M), Chatterbox Multilingual and Turbo (expressive voice, MIT), Gemma 4 (director), llama.cpp and LLamaSharp (MIT), Whisper and Whisper.net (listening check, MIT), ONNX Runtime (MIT), DirectML, Tesseract (Apache 2.0), Leptonica (BSD), PDFium (BSD), FFmpeg (GPL build, downloaded separately).
