@@ -108,7 +108,7 @@ Public Class Maker
         Dim lang_ = If(book.Language = "", "el", book.Language)
         Dim used = book.Chapters.Where(Function(c) c.Include).ToList()
         If used.Count = 0 Then Throw New BookException(Lang.T("Δεν έχει επιλεγεί κανένα κεφάλαιο.", "No chapter is selected."))
-        Dim script As New Script(lang_, book.Chapters.Select(Function(c) c.Text), sayings)
+        Dim script As New Script(lang_, book.Chapters.Select(Function(c) c.Text), sayings, book.OcrPages > 0)
         Dim live = opt.Live AndAlso Stage.Speaks(lang_), start = 0.0
         If OnlyDirect AndAlso Not live Then Throw New BookException(Lang.T("Η ζωντανή αφήγηση δεν υπάρχει ακόμη για αυτή τη γλώσσα.", "Live narration does not exist for this language yet."))
         ' a voice of the user only works in live narration
@@ -141,7 +141,7 @@ Public Class Maker
         For Each c In used
             Dim p As New Part With {.Chapter = c, .Pieces = If(live, script.LivePieces(c, opt.ReadTitles, opt.Voice, book.Cast), script.Pieces(c, opt.ReadTitles)), .Rate = rate_, .Tempo = If(live, opt.Speed, 1.0)}
             If p.Pieces.Count = 0 Then Continue For
-            p.Keys = p.Pieces.Select(Function(x) If(live, Hash("live1", x.Text, lang_, OwnVoices.Print(x.Voice), x.How.Strength, x.How.Hold, x.Gain), Hash("v2", x.Text, lang_, opt.Voice, opt.Steps, opt.Speed))).ToList()
+            p.Keys = p.Pieces.Select(Function(x) If(live, Hash("live2", x.Text, lang_, OwnVoices.Print(x.Voice), x.How.Style, x.How.Guide, x.Gain), Hash("v2", x.Text, lang_, opt.Voice, opt.Steps, opt.Speed))).ToList()
             p.File = Path.Combine(_work, "c_" & Hash(String.Join(",", p.Keys.Select(Function(k, i) k & ":" & p.Pieces(i).Pause)), opt.Pauses, opt.Bitrate, If(live, opt.Speed, 0), ext) & "." & ext)
             p.Letters = p.Pieces.Sum(Function(x) CLng(x.Text.Length))
             parts.Add(p)

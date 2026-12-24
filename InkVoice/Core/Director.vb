@@ -133,15 +133,7 @@ Public Module Moods
     End Function
 
     Public Function Manner(a As Act) As Manner
-        Dim l = Math.Clamp(a.Level, 1, 5) - 1
-        Dim s = {0.35, 0.45, 0.6, 0.8, 1.0}(l), h = {0.5, 0.5, 0.42, 0.35, 0.3}(l)
-        Select Case a.Mood
-            Case "ήρεμο" : s -= 0.08
-            Case "λύπη", "τρυφερότητα" : s += 0.05
-            Case "φόβος", "θυμός", "έκπληξη" : s += 0.1
-            Case "χαρά", "αγωνία" : s += 0.07
-        End Select
-        Return New Manner With {.Strength = Math.Clamp(s, 0.25, 1.15), .Hold = h}
+        Return New Manner With {.Style = "", .Guide = 2}
     End Function
 
     ''' <summary>Louder or softer than the rest, as a factor.</summary>

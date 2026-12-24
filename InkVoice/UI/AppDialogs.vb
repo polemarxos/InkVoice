@@ -55,7 +55,7 @@ Public Class SettingsDialog
         Body.Controls.Add(open)
         Body.Controls.Add(logBtn)
         AddLabel("InkVoice " & GetType(SettingsDialog).Assembly.GetName().Version.ToString(3) & Lang.T(" · όλα γίνονται στον υπολογιστή σου", " · everything runs on your computer"), 24, 454, 552, 22, True, 9)
-        AddLabel(Lang.T("Φωνές: Supertonic 3 (Open RAIL-M), Chatterbox (MIT). Σκηνοθέτης: Gemma 4. OCR: Tesseract. Ήχος: FFmpeg.", "Voices: Supertonic 3 (Open RAIL-M), Chatterbox (MIT). Director: Gemma 4. OCR: Tesseract. Audio: FFmpeg."), 24, 476, 552, 36, True, 9)
+        AddLabel(Lang.T("Φωνές: Supertonic 3 (Open RAIL-M), VoxCPM2 (Apache 2.0). Σκηνοθέτης: Gemma 4. OCR: Tesseract. Ήχος: FFmpeg.", "Voices: Supertonic 3 (Open RAIL-M), VoxCPM2 (Apache 2.0). Director: Gemma 4. OCR: Tesseract. Audio: FFmpeg."), 24, 476, 552, 36, True, 9)
         AddButton(Lang.T("Αποθήκευση", "Save"), Look.Primary, DialogResult.OK)
         AddButton(Lang.T("Άκυρο", "Cancel"), Look.Normal, DialogResult.Cancel)
     End Sub

@@ -100,6 +100,21 @@ Public Class GreekTests
     End Sub
 
     <Theory>
+    <InlineData("Htav ευρύχωρο xa σκιερό.", "Ήταν ευρύχωρο και σκιερό.")>
+    <InlineData("Htav ο Τζος.", "Ήταν ο Τζος.")>
+    <InlineData("Na. Ποιος είναυ;", "Ναι. Ποιος είναι;")>
+    <InlineData("Χαι ο Ρέι γέλασε.", "Και ο Ρέι γέλασε.")>
+    <InlineData("Ο Ζαν TL ήρθε.", "Ο Ζαν ήρθε.")>
+    <InlineData("eT.", "")>
+    <InlineData("Διάβασε Harry Potter and the Stone στην TV.", "Διάβασε Harry Potter and the Stone στην TV.")>
+    <InlineData("Ο Tom πήγε στο Disney World.", "Ο Tom πήγε στο Disney World.")>
+    <InlineData("Τα παιδιά είπαν καλά λόγια για το χαλί.", "Τα παιδιά είπαν καλά λόγια για το χαλί.")>
+    Public Sub Misread_words_of_a_scan(written As String, wanted As String)
+        Dim s As New Script("el", {"Το σπίτι ήταν ευρύχωρο και σκιερό. Ο Τζος και ο Ρέι είπαν καλά λόγια."}, Nothing, True)
+        Assert.Equal(wanted, s.Spoken(written))
+    End Sub
+
+    <Theory>
     <InlineData("«Έλα εδώ», του είπε.", "Έλα εδώ, του είπε.")>
     <InlineData("— Τι κάνεις; — Τίποτα.", "Τι κάνεις; Τίποτα.")>
     <InlineData("Ήρθε (αργά) στο σπίτι.", "Ήρθε, αργά, στο σπίτι.")>

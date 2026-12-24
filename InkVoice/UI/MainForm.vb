@@ -795,6 +795,18 @@ Public Class MainForm
         _direction?.Hint(text)
     End Sub
 
+    ''' <summary>The sound of the live voice at the speed that was chosen, as the audiobook will have it.</summary>
+    Private Shared Function Paced(s As Single(), speed As Double, ct As CancellationToken) As Byte()
+        If Math.Abs(speed - 1) < 0.01 Then Return Wav.Make(s, Actor.Rate)
+        Dim f = Path.Combine(Paths.Work, "listen-" & Guid.NewGuid().ToString("N") & ".wav"), pcm = Wav.ToPcm(s)
+        Try
+            Ffmpeg.Run({"-f", "s16le", "-ar", Actor.Rate.ToString(), "-ac", "1", "-i", "pipe:0", "-af", "atempo=" & speed.ToString("0.00", Globalization.CultureInfo.InvariantCulture), "-c:a", "pcm_s16le", "-y", f}, ct, Sub(p) p.Write(pcm, 0, pcm.Length))
+            Return File.ReadAllBytes(f)
+        Finally
+            If File.Exists(f) Then File.Delete(f)
+        End Try
+    End Function
+
     ''' <param name="scene">Lines with roles, instead of the text.</param>
     Private Async Sub Listen(b As Btn, text As String, language As String, Optional scene As Chapter = Nothing, Optional cast As List(Of CastMember) = Nothing, Optional narrator As String = Nothing)
         Dim mine = _playing Is b
@@ -817,22 +829,23 @@ Public Class MainForm
         Dim ct = _playStop.Token
         Dim turn = _playTurn, o = _work.OptionsOf(_job).Copy(), say = _set.Sayings.ToList()
         Dim book = If(_job?.Book Is Nothing, New List(Of String), _job.Book.Chapters.Select(Function(c) c.Text).ToList())
+        Dim scanned = If(_job?.Book?.OcrPages, 0) > 0
         _playing = b
         b.IconName = "stop" : b.Invalidate()
         Try
             Dim wave = Await Task.Run(Function()
                                           If live Then
                                               Dim s = _work.Preview(language, book), heard As New List(Of Single)
-                                              For Each p In New Script(language, book, say).LivePieces(scene, False, If(narrator, o.Voice), cast)
+                                              For Each p In New Script(language, book, say, scanned).LivePieces(scene, False, If(narrator, o.Voice), cast)
                                                   If turn <> _playTurn Then Return Nothing
                                                   heard.AddRange(s.Play(p, 7, ct))
                                                   heard.AddRange(New Single(CInt(p.Pause * o.Pauses * Actor.Rate) - 1) {})
                                                   If heard.Count > Actor.Rate * 30 Then Exit For
                                               Next
-                                              Return Wav.Make(heard.ToArray(), Actor.Rate)
+                                              Return Paced(heard.ToArray(), o.Speed, ct)
                                           End If
                                           Dim v = _work.GetVoice(), all As New List(Of Single)
-                                          For Each p In New Script(language, book, say).Pieces(New Chapter With {.Text = text.Replace(vbCrLf, vbLf)}, False)
+                                          For Each p In New Script(language, book, say, scanned).Pieces(New Chapter With {.Text = text.Replace(vbCrLf, vbLf)}, False)
                                               If turn <> _playTurn Then Return Nothing
                                               all.AddRange(v.Speak(p.Text, language, o.Voice, o.Steps, 1.05 * o.Speed, 7))
                                               all.AddRange(New Single(CInt(p.Pause * o.Pauses * v.Rate) - 1) {})

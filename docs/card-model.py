@@ -1,31 +1,116 @@
-# Makes InkVoice/card.onnx from language_model_fp16.onnx (Chatterbox Multilingual, onnx-community):
-#   python card-model.py language_model_fp16.onnx card.onnx
-# DirectML can't run the attention of the original (packed q, k, v, turned inside the operator) and its RotaryEmbedding is not
-# exact, so attention is written out in plain operators. All sizes are fixed ("rows" when the app opens it: two for every line
-# that is spoken at the same time): a card prepares itself anew for every new size.
-# The weights stay in language_model_fp16.onnx_data.
-import sys,numpy as np,onnx
+# Makes InkVoice/card.onnx, the fast form of VoxCPM2 for a graphics card, out of danyalmalik/VoxCPM2-ONNX-WebGPU:
+#   python card-model.py <folder with the .onnx files> card.onnx
+# One step does everything for several lines at once: the sound patch of the lines that speak (local diffusion, 9 steps), and up to
+# "take" positions of text or sample for the lines that are being prepared. All sizes are fixed ("lines" and "take" are set when the app
+# opens the file), because a card prepares itself anew for every new size. The weights stay in the original files.
+import sys,math,mmap,hashlib,numpy as np,onnx,onnxruntime as ort
 from onnx import helper as h,TensorProto as T,numpy_helper as nh
-SRC,OUT=sys.argv[1:3]; MAX,F=768,T.FLOAT16
-m=onnx.load(SRC,load_external_data=False); g=m.graph; keep=[]
-for n in g.node:
-    if n.name.startswith(('/model/attn_mask_reformat','/model/constant')): continue
-    if n.op_type!='GroupQueryAttention': keep.append(n); continue
-    P=f"/L{n.input[3].split('.')[1]}/"
-    def N(op,i,o,**a): keep.append(h.make_node(op,i,o,P+op+o[0].split('/')[-1],**a))
-    N('Split',[n.input[0],'three'],[P+'q',P+'k',P+'v'],axis=2)
-    for x in 'qkv': N('Reshape',[P+x,'heads'],[P+x+'h'])
-    for x in 'qk':  # turn by the angles of this position
-        N('Split',[P+x+'h','halves'],[P+x+'a',P+x+'b'],axis=3)
-        N('Mul',[P+x+'a','cos'],[P+x+'ac']); N('Mul',[P+x+'b','sin'],[P+x+'bs']); N('Mul',[P+x+'b','cos'],[P+x+'bc']); N('Mul',[P+x+'a','sin'],[P+x+'as'])
-        N('Sub',[P+x+'ac',P+x+'bs'],[P+x+'l']); N('Add',[P+x+'bc',P+x+'as'],[P+x+'r']); N('Concat',[P+x+'l',P+x+'r'],[P+x+'t'],axis=3)
-    N('Where',['hot',P+'kt',n.input[3]],[n.output[1]]); N('Where',['hot',P+'vh',n.input[4]],[n.output[2]])
-    N('Transpose',[n.output[1]],[P+'kk'],perm=[0,1,3,2]); N('Mul',[P+'qt','scale'],[P+'qs']); N('MatMul',[P+'qs',P+'kk'],[P+'s0'])
-    N('Add',[P+'s0','mask'],[P+'s1']); N('Softmax',[P+'s1'],[P+'s2'],axis=-1); N('MatMul',[P+'s2',n.output[2]],[P+'o']); N('Reshape',[P+'o','flat'],[n.output[0]])
-used={i for n in keep for i in n.input}
-ini=[i for i in g.initializer if i.name in used]+[nh.from_array(np.array(v,t),k) for k,v,t in (('three',[1024]*3,'i8'),('halves',[32,32],'i8'),('heads',[-1,16,1,64],'i8'),('flat',[-1,1,1024],'i8'),('scale',.125,'f2'))]
-kv=[i.name for i in g.input if i.name.startswith('past')]; vi=h.make_tensor_value_info
-inp=[vi('inputs_embeds',T.FLOAT,['rows',1,1024]),vi('cos',F,['rows',1,1,32]),vi('sin',F,['rows',1,1,32]),vi('hot',T.BOOL,['rows',1,MAX,1]),vi('mask',F,['rows',1,1,MAX])]+[vi(k,F,['rows',16,MAX,64]) for k in kv]
-out=[vi('logits',T.FLOAT,['rows',1,8194])]+[vi(k.replace('past_key_values','present'),F,['rows',16,MAX,64]) for k in kv]
-for a,b in ((g.node,keep),(g.initializer,ini),(g.input,inp),(g.output,out)): del a[:]; a.extend(b)
-del g.value_info[:]; onnx.save(m,OUT)
+SRC,OUT=sys.argv[1].rstrip('/')+'/',sys.argv[2]; ROOM,STEPS=512,10; F=T.FLOAT
+ini,nodes={},[]; cnt=[0]
+def nm(p): cnt[0]+=1; return f"{p}_{cnt[0]}"
+def N(op,ins,**a): o=nm(op); nodes.append(h.make_node(op,ins,[o],o,**a)); return o
+def C(v,t='f4'):
+    v=np.array(v,t); k='c_'+t+'_'+'_'.join(str(x) for x in v.shape)+'_'+(hashlib.sha1(v.tobytes()).hexdigest()[:16]); ini.setdefault(k,nh.from_array(v,k)); return k
+class Src:
+    def __init__(s,f):
+        s.f=f+'.onnx'; m=onnx.load(SRC+s.f); s.t={i.name:i for i in m.graph.initializer}; s.q=[n for n in m.graph.node if n.op_type=='MatMulNBits']; s.h=open(SRC+s.f,'rb'); s.b=mmap.mmap(s.h.fileno(),0,access=mmap.ACCESS_READ); s.at=0; s.m=m
+    def w(s,k):
+        o=s.f[:4]+'.'+k
+        if o in ini: return o
+        t=s.t[k]; raw=t.raw_data
+        if len(raw)<256: ini[o]=nh.from_array(nh.to_array(t),o); return o
+        p=s.b.find(raw[:128]); 
+        while s.b[p:p+len(raw)]!=raw: p=s.b.find(raw[:128],p+1); assert p>0,k
+        x=T(); x.name=o; x.data_type=t.data_type; x.dims.extend(t.dims); x.data_location=T.EXTERNAL
+        for a,b in (('location',s.f),('offset',p),('length',len(raw))): e=x.external_data.add(); e.key=a; e.value=str(b)
+        ini[o]=x; return o
+    def lin(s,x,node,bias=None):
+        o=nm('q'); a={k.name:k.i for k in node.attribute if k.name in('K','N','bits','block_size')}
+        nodes.append(h.make_node('MatMulNBits',[x,s.w(node.input[1]),s.w(node.input[2])],[o],o,domain='com.microsoft',**a)); return N('Add',[o,s.w(bias)]) if bias else o
+    def named(s,part): r=[n for n in s.q if part in n.name]; assert len(r)==1,(part,[n.name for n in r]); return r[0]
+def norm(x,w): 
+    v=N('ReduceMean',[N('Mul',[x,x]),C([-1],'i8')],keepdims=1); return N('Mul',[N('Div',[x,N('Sqrt',[N('Add',[v,C(1e-5)])])]),w])
+def turn(x,cos,sin):
+    o=[nm('h'),nm('h')]; nodes.append(h.make_node('Split',[x,C([64,64],'i8')],o,o[0],axis=3))
+    return N('Add',[N('Mul',[x,cos]),N('Mul',[N('Concat',[N('Neg',[o[1]]),o[0]],axis=3),sin])])
+def layers(x,s,qs,pre,dim,rope,cache=None):
+    """qs: q k v o gate up down of every layer; dim: size of the hidden state"""
+    for i in range(len(qs)//7):
+        q,k,v,o,ga,up,dn=qs[7*i:7*i+7]
+        for n,w in zip((q,k,v,o,ga,up,dn),('q_proj','k_proj','v_proj','o_proj','gate_proj','up_proj','down_proj')): assert w in n.name,(n.name,w)
+        y=norm(x,s.w(f'{pre}layers.{i}.input_layernorm.weight'))
+        Q,K,V=[N('Transpose',[N('Reshape',[s.lin(y,z),C([0,0,hd,128],'i8')])],perm=[0,2,1,3]) for z,hd in((q,16),(k,2 if cache else kvh(k)),(v,2 if cache else kvh(k)))]
+        if rope: Q,K=turn(Q,*rope),turn(K,*rope)
+        if cache:
+            K=cache(i,'key',K); V=cache(i,'value',V)
+        g=2 if cache else kvh(k)
+        Q=N('Reshape',[N('Mul',[Q,C(128**-.5)]),C([0,g,-1,128],'i8')])
+        S=N('MatMul',[Q,N('Transpose',[K],perm=[0,1,3,2])])
+        if cache:
+            S=N('Reshape',[S,C([0,16,-1,ROOM],'i8')]); S=N('Softmax',[N('Add',[S,'mask'])],axis=-1); S=N('Reshape',[S,C([0,2,-1,ROOM],'i8')])
+        else: S=N('Softmax',[S],axis=-1)
+        A=N('Reshape',[N('MatMul',[S,V]),C([0,16,-1,128],'i8')])
+        x=N('Add',[x,s.lin(N('Reshape',[N('Transpose',[A],perm=[0,2,1,3]),C([0,0,2048],'i8')]),o)])
+        y=norm(x,s.w(f'{pre}layers.{i}.post_attention_layernorm.weight')); a=s.lin(y,ga)
+        x=N('Add',[x,s.lin(N('Mul',[N('Mul',[a,N('Sigmoid',[a])]),s.lin(y,up)]),dn)])
+    return norm(x,s.w(pre+'norm.weight'))
+kvh=lambda n:[a.i for a in n.attribute if a.name=='N'][0]//128
+fac=np.array(__import__('json').load(open(SRC+'config.json'))['lm_config']['rope_scaling']['short_factor'],'f4')
+def angles(n):
+    a=np.outer(np.arange(n,dtype='f4'),1/fac)*(1/10000**(np.arange(0,128,2,dtype='f4')/128)); a=np.concatenate([a,a],1); return np.cos(a).astype('f4'),np.sin(a).astype('f4')
+dit,fe,lm,br,rl=[Src(x) for x in('dit_step_q4','feat_encoder_q4','base_lm_q4','bridge_q4','residual_lm_q4')]
+small=lambda n:tuple(C(a[None,None]) for a in angles(n))
+# ---- the sound patch
+P='m.feat_decoder.estimator.'; D=[n for n in dit.q if '/decoder/' in n.name or 'layers' in n.name]; ot=[n.name for n in dit.q if n not in D]; print(ot,len(D))
+s=np.linspace(1,0,STEPS+1,dtype='f4'); ts=s+(np.cos(np.pi*s/2)-1+s)
+def times():
+    """the time tokens, once and for all"""
+    a=dict(dit.t); out=[]; half=512; e=np.exp(np.arange(half,dtype='f4')*-(math.log(10000)/(half-1)))
+    L1,L2,M1,M2=[dit.named(x) for x in('/time_mlp/linear_1','/time_mlp/linear_2','delta_time_mlp/linear_1','delta_time_mlp/linear_2')]
+    nn=[]
+    def go(x,l,b): nn.append(h.make_node('MatMulNBits',[x,l.input[1],l.input[2]],[l.name+'o'],domain='com.microsoft',**{k.name:k.i for k in l.attribute if k.name in('K','N','bits','block_size')})); nn.append(h.make_node('Add',[l.name+'o',b],[l.name+'p'])); return l.name+'p'
+    def mlp(x,p,q,n):
+        y=go(x,p,P+n+'.linear_1.bias'); nn.append(h.make_node('Sigmoid',[y],[y+'s'])); nn.append(h.make_node('Mul',[y,y+'s'],[y+'m'])); return go(y+'m',q,P+n+'.linear_2.bias')
+    r=mlp('t',L1,L2,'time_mlp'); d=mlp('d',M1,M2,'delta_time_mlp'); nn.append(h.make_node('Add',[r,d],['o']))
+    use={i for n in nn for i in n.input}; g=h.make_graph(nn,'t',[h.make_tensor_value_info('t',F,[None,1024]),h.make_tensor_value_info('d',F,[None,1024])],[h.make_tensor_value_info('o',F,[None,1024])],[v for k,v in a.items() if k in use])
+    emb=lambda t:np.concatenate([np.sin(1000*t[:,None]*e),np.cos(1000*t[:,None]*e)],1).astype('f4'); t=ts[1:STEPS]
+    return ort.InferenceSession(h.make_model(g,opset_imports=[h.make_opsetid('',21),h.make_opsetid('com.microsoft',1)],ir_version=10).SerializeToString()).run(None,{'t':emb(t),'d':emb(0*t)})[0]
+TT=times()
+both=lambda x:N('Concat',[x,x],axis=0)
+mu=N('Concat',[dit.lin('lm_hidden',dit.named('lm_to_dit'),'m.lm_to_dit_proj.bias'),dit.lin('residual_hidden',dit.named('res_to_dit'),'m.res_to_dit_proj.bias')],axis=1)
+pr=[n for n in dit.q if n not in D]; inp,cop,oup=[[n for n in pr if x in n.name and 'dit_proj' not in n.name][0] for x in('/in_proj','cond_proj','/out_proj')]
+mu2=N('Concat',[mu,N('Mul',[mu,C(0.)])],axis=0); cond=both(dit.lin('before',cop,P+'cond_proj.bias')); x='noise'; R11=small(11)
+zero=N('Mul',[N('Slice',[mu2,C([0],'i8'),C([1],'i8'),C([1],'i8')]),C(0.)])
+for k in range(1,STEPS):
+    tt=N('Add',[zero,C(TT[k-1][None,None])]); y=N('Concat',[mu2,tt,cond,both(dit.lin(x,inp,P+'in_proj.bias'))],axis=1)
+    y=layers(y,dit,D,P+'decoder.',1024,R11); y=N('Slice',[y,C([7],'i8'),C([11],'i8'),C([1],'i8')]); y=dit.lin(y,oup,P+'out_proj.bias')
+    o=[nm('v'),nm('v')]; nodes.append(h.make_node('Split',[y],o,o[0],axis=0,num_outputs=2)); a,b=o
+    st=N('Div',[N('ReduceSum',[N('Mul',[a,b]),C([1,2],'i8')],keepdims=1),N('Add',[N('ReduceSum',[N('Mul',[b,b]),C([1,2],'i8')],keepdims=1),C(1e-8)])]); b=N('Mul',[b,st])
+    v=N('Add',[b,N('Mul',[N('Sub',[a,b]),'guide'])]); x=N('Sub',[x,N('Mul',[v,C(ts[k]-ts[k+1])])])
+nodes.append(h.make_node('Identity',[x],['patch']))
+# ---- the patch as the next word
+G='m.feat_encoder.'; E=[n for n in fe.q if 'layers' in n.name]; rest=[n for n in fe.q if n not in E]; print([n.name for n in rest],len(E))
+y=fe.lin('patch',[n for n in rest if 'in_proj' in n.name][0],G+'in_proj.bias'); st=C(nh.to_array(fe.t[G+'special_token']).reshape(1,1,1024)); y=N('Concat',[N('Add',[N('Mul',[N('Slice',[y,C([0],'i8'),C([1],'i8'),C([1],'i8')]),C(0.)]),st]),y],axis=1)
+y=layers(y,fe,E,G+'encoder.',1024,small(5)); y=N('Slice',[y,C([0],'i8'),C([1],'i8'),C([1],'i8')]); word=fe.lin(y,[n for n in rest if 'in_proj' not in n.name][0],'m.enc_to_lm_proj.bias')
+words=N('Add',['given',N('MatMul',['speaks',word])])
+# ---- the two language parts
+kv=[]
+def cache(pre):
+    def f(i,what,new):
+        p,o=f'past.{pre}{i}.{what}',f'present.{pre}{i}.{what}'; kv.append((p,o)); nodes.append(h.make_node('Where',['hot',N('MatMul',['write',new]),p],[o],o)); return o
+    return f
+hid=layers(words,lm,lm.q,'lm.',2048,('cos','sin'),cache('a'))
+b={k:br.named(k) for k in ('in_proj','out_proj')}; oth=[n for n in br.q if n not in b.values()]; print([n.name for n in oth])
+fq=br.lin(hid,b['in_proj'],'m.fsq_layer.in_proj.bias'); fq=N('Div',[N('Round',[N('Mul',[N('Tanh',[fq]),C(9.)])]),C(9.)]); fq=br.lin(fq,b['out_proj'],'m.fsq_layer.out_proj.bias')
+lh=N('Add',[N('Mul',[fq,'sound']),N('Mul',[hid,N('Sub',[C(1.),'sound'])])])
+fus=[n for n in oth if 'fusion' in n.name][0]; sp=[n for n in oth if 'stop_proj' in n.name][0]; sh=[n for n in oth if 'stop_head' in n.name][0]
+ri=br.lin(N('Concat',[lh,N('Mul',[words,'sound'])],axis=2),fus,'m.fusion_concat_proj.bias')
+rh=layers(ri,rl,rl.q,'lm.',2048,None,cache('b'))
+nodes+= [h.make_node('MatMul',['last',lh],['lm_next']),h.make_node('MatMul',['last',rh],['residual_next'])]
+z=br.lin('lm_next',sp,'m.stop_proj.bias'); nodes.append(h.make_node('Identity',[br.lin(N('Mul',[z,N('Sigmoid',[z])]),sh)],['stop']))
+vi=h.make_tensor_value_info; n='lines'
+I=[vi('noise',F,[n,4,64]),vi('before',F,[n,4,64]),vi('lm_hidden',F,[n,1,2048]),vi('residual_hidden',F,[n,1,2048]),vi('guide',F,[n,1,1]),vi('given',F,[n,'take',2048]),vi('speaks',F,[n,'take',1]),vi('sound',F,[n,'take',1]),vi('last',F,[n,1,'take']),
+   vi('cos',F,[n,1,'take',128]),vi('sin',F,[n,1,'take',128]),vi('mask',F,[n,1,'take',ROOM]),vi('write',F,[n,1,ROOM,'take']),vi('hot',T.BOOL,[n,1,ROOM,1])]+[vi(p,F,[n,2,ROOM,128]) for p,_ in kv]
+O=[vi('patch',F,[n,4,64]),vi('lm_next',F,[n,1,2048]),vi('residual_next',F,[n,1,2048]),vi('stop',F,[n,1,2])]+[vi(o,F,[n,2,ROOM,128]) for _,o in kv]
+m=h.make_model(h.make_graph(nodes,'card',I,O,list(ini.values())),opset_imports=[h.make_opsetid('',21),h.make_opsetid('com.microsoft',1)],ir_version=10); onnx.save(m,OUT)
+import os; print(len(nodes),os.path.getsize(OUT),len(kv))

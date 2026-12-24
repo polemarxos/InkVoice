@@ -89,6 +89,90 @@ Public Class Greek
         Return New String(w.Select(Function(c) If(LatinLike.Contains(c), GreekLike(LatinLike.IndexOf(c)), c)).ToArray())
     End Function
 
+    ' what text recognition takes a Greek letter for
+    Private Shared ReadOnly Looks As New Dictionary(Of Char, String) From {
+        {"a"c, "α"}, {"b"c, "β"}, {"c"c, "ςσε"}, {"d"c, "δα"}, {"e"c, "ε"}, {"g"c, "ς"}, {"h"c, "η"}, {"i"c, "ι"}, {"k"c, "κ"}, {"l"c, "ι"}, {"m"c, "μ"}, {"n"c, "ηπν"}, {"o"c, "οσ"}, {"p"c, "ρ"}, {"q"c, "φ"},
+        {"r"c, "τγ"}, {"s"c, "ςε"}, {"t"c, "τι"}, {"u"c, "υμι"}, {"v"c, "ν"}, {"w"c, "ω"}, {"x"c, "χκ"}, {"y"c, "γυ"}, {"z"c, "ζ"}}
+    Private Shared ReadOnly Alike As New HashSet(Of String) From {"υι", "ιυ", "χκ", "κχ", "νυ", "υν", "οσ", "σο", "εσ", "σε"}
+    Private Shared ReadOnly Frequent As New HashSet(Of String)(("και είναι ήταν αυτό αυτός αυτή αυτά από γιατί όμως όταν έτσι κάτι τίποτα πάνω κάτω μέσα τώρα ποτέ πάντα μόνο ακόμα δεν τον την της του στο στη στην στον στις στους μου σου μας σας τους είπε είπα εγώ εσύ ναι που πως έχει είχε εδώ εκεί").Split(" "c))
+    Private Shared ReadOnly RealShort As New HashSet(Of String)("ok tv pc cd dj ai it uk us eu id wc gp hp dr mr st".Split(" "c))
+    Private ReadOnly _known As New Dictionary(Of String, Integer)
+    Private ReadOnly _byLength As New Dictionary(Of Integer, List(Of String))
+
+    ''' <summary>The book comes from text recognition: its own words help to repair the misread ones.</summary>
+    Public Property Scanned As Boolean
+
+    Private Sub Learn(book As IEnumerable(Of String))
+        For Each part In book
+            For Each m As Match In Regex.Matches(Monotonic(part), "(?<![\p{L}])" & L & "{2,}(?![\p{L}])")
+                Dim w = Lower(m.Value), n = 0
+                _known.TryGetValue(w, n)
+                _known(w) = n + 1
+            Next
+        Next
+        For Each w In Frequent.Concat(Common).Concat(Small).Where(Function(x) x.Length > 1).Distinct() : _known(w) = If(_known.ContainsKey(w), _known(w), 0) + 3 : Next
+        For Each g In _known.Where(Function(p) p.Value >= 3).GroupBy(Function(p) p.Key.Length) : _byLength(g.Key) = g.OrderByDescending(Function(p) p.Value).Select(Function(p) p.Key).ToList() : Next
+    End Sub
+
+    ''' <summary>"Htav" to "ήταν": the most frequent word of the book that looks like this one.</summary>
+    Private Function LooksLike(w As String) As String
+        Dim t = w.ToLowerInvariant().Normalize(NormalizationForm.FormD).Where(Function(c) Char.IsLetter(c)).ToArray(), all As List(Of String) = Nothing
+        If t.Length = 2 AndAlso {"xa", "κa", "ka", "xα", "kα"}.Contains(New String(t)) Then Return "και"
+        If t.Length = 2 AndAlso New String(t) = "na" Then Return If(Char.IsUpper(w(0)), "ναι", "να")
+        If w.Contains("L"c) Then Return Nothing
+        If t.Length < 2 OrElse Not _byLength.TryGetValue(t.Length, all) Then Return Nothing
+        Return all.FirstOrDefault(Function(x)
+                                      Dim plain = Unaccent(x), set_ As String = Nothing
+                                      If plain.Length <> t.Length Then Return False
+                                      For i = 0 To t.Length - 1
+                                          If plain(i) = t(i) Then Continue For
+                                          If Not Looks.TryGetValue(t(i), set_) OrElse Not set_.Contains(plain(i)) Then Return False
+                                      Next
+                                      Return True
+                                  End Function)
+    End Function
+
+    Private Shared Function LikeCase(w As String, model As String) As String
+        Return If(Char.IsUpper(model(0)), Char.ToUpperInvariant(w(0)) & w.Substring(1), w)
+    End Function
+
+    ''' <summary>Words that text recognition got wrong. Foreign words and names stay as they are.</summary>
+    Private Function Repair(text As String) As String
+        Dim words = Regex.Matches(text, "\p{L}+").ToList(), sb As New StringBuilder, at = 0
+        Dim latin = Function(i As Integer) i >= 0 AndAlso i < words.Count AndAlso Not words(i).Value.Any(Function(c) IsGreek(c))
+        For i = 0 To words.Count - 1
+            Dim m = words(i), w = m.Value, r = w
+            If w.Any(Function(c) Not IsGreek(c)) Then
+                Dim hit = LooksLike(w)
+                Dim before = latin(i) AndAlso latin(i - 1) AndAlso LooksLike(words(i - 1).Value) Is Nothing, after = latin(i) AndAlso latin(i + 1) AndAlso LooksLike(words(i + 1).Value) Is Nothing
+                If hit IsNot Nothing AndAlso Not before AndAlso Not after Then
+                    r = LikeCase(hit, w)
+                ElseIf hit Is Nothing AndAlso latin(i) AndAlso w.Length = 2 AndAlso Not before AndAlso Not after AndAlso Not RealShort.Contains(w.ToLowerInvariant()) Then
+                    r = "" ' a speck or a piece of a picture
+                End If
+            Else
+                Dim low = Lower(w), n = 0
+                _known.TryGetValue(low, n)
+                If w.Length > 2 AndAlso n <= 2 AndAlso Not w.Skip(1).Any(Function(c) Char.IsUpper(c)) Then
+                    Dim plain = Unaccent(low)
+                    Dim hit = Frequent.FirstOrDefault(Function(f)
+                                                          If f.Length <> plain.Length Then Return False
+                                                          Dim p = Unaccent(f), wrong = 0
+                                                          For k = 0 To p.Length - 1
+                                                              If p(k) = plain(k) Then Continue For
+                                                              wrong += If(Alike.Contains(plain(k) & p(k)), 1, 9)
+                                                          Next
+                                                          Return wrong = 1
+                                                      End Function)
+                    If hit IsNot Nothing Then r = LikeCase(hit, w)
+                End If
+            End If
+            sb.Append(text, at, m.Index - at).Append(r)
+            at = m.Index + m.Length
+        Next
+        Return sb.Append(text, at, text.Length - at).ToString()
+    End Function
+
     ''' <summary>Lower case with the final sigma in its place.</summary>
     Public Shared Function Lower(w As String) As String
         Dim t = w.ToLowerInvariant()
@@ -117,9 +201,12 @@ Public Class Greek
     End Function
 
     ''' <param name="book">The whole book: its own words teach where the accents of words in capitals go.</param>
-    Public Sub New(Optional book As IEnumerable(Of String) = Nothing)
+    ''' <param name="scanned_">The text comes from text recognition.</param>
+    Public Sub New(Optional book As IEnumerable(Of String) = Nothing, Optional scanned_ As Boolean = False)
         For Each w In Common : _accents(Unaccent(w)) = w : Next
         If book Is Nothing Then Return
+        Scanned = scanned_
+        If scanned_ Then Learn(book)
         Dim count As New Dictionary(Of String, Integer)
         For Each part In book
             For Each m As Match In Regex.Matches(Monotonic(part), NotBefore & L & "{2,}" & NotL)
@@ -375,6 +462,7 @@ Public Class Greek
     ''' <summary>One paragraph, ready to be read aloud.</summary>
     Public Function Prepare(text As String) As String
         Dim t = FixMixed(Monotonic(text))
+        If Scanned Then t = Repair(t)
         t = Abbreviations(t)
         t = NumberText(t)
         ' initials: "Κ. Π. Καβάφης"

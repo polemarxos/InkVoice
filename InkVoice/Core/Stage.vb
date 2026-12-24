@@ -61,7 +61,7 @@ End Module
 Public Class Stage
     Implements IDisposable
 
-    Private Const Good As Double = 0.88, Fair As Double = 0.75, Poor As Double = 0.6, Tries As Integer = 3
+    Private Const Good As Double = 0.92, Fair As Double = 0.8, Poor As Double = 0.6, Tries As Integer = 3
     Private ReadOnly _voice As Voice
     Private ReadOnly _actor As Actor
     Private ReadOnly _ear As Ear
@@ -77,12 +77,30 @@ Public Class Stage
         _voice = voice
         _lang = language
         _greek = greek_
-        _actor = New Actor(Path.Combine(Paths.Tools, "actor"), card)
+        _actor = New Actor(Path.Combine(Paths.Tools, "vox"), card)
+        ForgetOldVoice()
         Try
             _ear = New Ear(card IsNot Nothing)
         Catch ex As Exception
             Log.Write("The listening check does not work; lines are used without it", ex)
         End Try
+    End Sub
+
+    ''' <summary>The expressive voice of the first test versions took 3 GB that nothing uses any more.</summary>
+    Private Shared Sub ForgetOldVoice()
+        For Each f In {"actor/tokenizer.json", "actor/embed_tokens.onnx_data", "actor/speech_encoder.onnx", "actor/speech_encoder.onnx_data", "actor/language_model_q4.onnx", "actor/language_model_q4.onnx_data", "actor/language_model_fp16.onnx",
+                       "actor/language_model_fp16.onnx_data", "actor/language_model_card.onnx", "actor/conditional_decoder.onnx", "actor/conditional_decoder.onnx_data", "turbo/conditional_decoder.onnx", "turbo/conditional_decoder.onnx_data"}
+            Try
+                Dim p = Path.Combine(Paths.Tools, f)
+                If File.Exists(p) Then File.Delete(p)
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+                Log.Write("An old file could not be deleted", ex)
+            End Try
+        Next
+        For Each d In {"actor", "turbo"}
+            Dim p = Path.Combine(Paths.Tools, d)
+            If Directory.Exists(p) AndAlso Not Directory.EnumerateFileSystemEntries(p).Any() Then Directory.Delete(p)
+        Next
     End Sub
 
     Private _lines, _again, _bad As Integer
@@ -119,16 +137,18 @@ Public Class Stage
         If OwnVoices.Exists(id) Then Return OwnSample(id)
         Dim base = If(Voice.Ids.Contains(id), id, "F1")
         Dim t = If(_lang = "el", "Η νύχτα έπεσε γρήγορα πάνω από το χωριό. Κανείς δεν μιλούσε, μα όλοι ήξεραν πως κάτι είχε αλλάξει για πάντα. Τι θα έκαναν τώρα;", If(text.Length < 90, text & " " & text, text))
-        Return Slower(_voice.Speak(t, _lang, base, 14, 1.0, 11), _voice.Rate)
+        Return Fit(_voice.Speak(t, _lang, base, 14, SamplePace, 11), _voice.Rate)
     End Function
 
-    ''' <summary>To the rate of the actor, with the highest sounds softened first.</summary>
-    Private Shared Function Slower(s As Single(), rate As Integer) As Single()
+    ''' <summary>The expressive voice takes over the pace of its sample.</summary>
+    Private Const SamplePace As Double = 0.9
+
+    ''' <summary>To the rate of the actor.</summary>
+    Private Shared Function Fit(s As Single(), rate As Integer) As Single()
         Dim n = CInt(s.LongLength * Actor.Rate \ rate), r(n - 1) As Single
         For i = 0 To n - 1
             Dim p = i * CDbl(rate) / Actor.Rate, a = CInt(Math.Floor(p)), f = CSng(p - a)
-            Dim v = Function(k As Integer) s(Math.Clamp(k, 0, s.Length - 1))
-            r(i) = 0.25F * v(a - 1) * (1 - f) + (0.5F * (1 - f) + 0.25F * f) * v(a) + (0.25F * (1 - f) + 0.5F * f) * v(a + 1) + 0.25F * f * v(a + 2)
+            r(i) = s(Math.Min(a, s.Length - 1)) * (1 - f) + s(Math.Min(a + 1, s.Length - 1)) * f
         Next
         Return r
     End Function
@@ -164,7 +184,7 @@ Public Class Stage
         Next
         If bestMark < Poor Then
             Log.Write($"The expressive voice could not say this ({bestMark:0.00}), the plain voice does: {p.Text}")
-            best = Slower(_voice.Speak(p.Text, _lang, If(Voice.Ids.Contains(p.Voice), p.Voice, "F1"), 8, 1.05, seed), _voice.Rate)
+            best = Fit(_voice.Speak(p.Text, _lang, If(Voice.Ids.Contains(p.Voice), p.Voice, "F1"), 8, SamplePace, seed), _voice.Rate)
         End If
         SyncLock _meeting
             _lines += 1

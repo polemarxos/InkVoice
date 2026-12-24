@@ -30,9 +30,9 @@ Public Class Script
     Private ReadOnly _lang As String
     Private ReadOnly _sayings As List(Of (Rx As Regex, Spoken As String))
 
-    Public Sub New(language As String, book As IEnumerable(Of String), sayings As IEnumerable(Of Saying))
+    Public Sub New(language As String, book As IEnumerable(Of String), sayings As IEnumerable(Of Saying), Optional scanned As Boolean = False)
         _lang = language
-        If language = "el" Then _greek = New Greek(book)
+        If language = "el" Then _greek = New Greek(book, scanned)
         _sayings = If(sayings, {}).Where(Function(s) If(s.Written, "").Trim() <> "").OrderByDescending(Function(s) s.Written.Length).Select(
             Function(s)
                 Dim w = s.Written.Trim()
@@ -110,7 +110,7 @@ Public Class Script
     Public Function LivePieces(c As Chapter, readTitle As Boolean, narrator As String, cast As IEnumerable(Of CastMember)) As List(Of Piece)
         Dim res As New List(Of Piece)
         If readTitle Then res.AddRange(Pieces(New Chapter With {.Title = c.Title}, True))
-        For Each p In res : p.Voice = narrator : p.How = New Manner With {.Strength = 0.4, .Hold = 0.5} : p.Gain = 1 : Next
+        For Each p In res : p.Voice = narrator : p.How = New Manner With {.Style = "", .Guide = 2} : p.Gain = 1 : Next
         For i = 0 To c.Acts.Count - 1
             Dim a = c.Acts(i), who = If(a.Speech, cast.FirstOrDefault(Function(x) x.Name = a.Who), Nothing)
             Dim voice_ = If(who Is Nothing OrElse who.Voice = "", narrator, who.Voice), first = res.Count

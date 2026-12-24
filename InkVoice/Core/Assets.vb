@@ -37,9 +37,8 @@ Public Class Asset
     Private Const Voice_ As String = "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/"
     Private Const Tess As String = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/"
 
-    ' the sound part of the Turbo model speaks every language and needs a fifth of the work
-    Private Const Turbo As String = "https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX/resolve/d21799bd0354adb85e348b8a0442a8405110a2cf/onnx/"
-    Private Const Actor_ As String = "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/"
+    Private Const Vox As String = "https://huggingface.co/danyalmalik/VoxCPM2-ONNX-WebGPU/resolve/4b9c4acdf2e6caa718be098c7e1080a25554e294/"
+    Private Const VoxSample As String = "https://huggingface.co/soniqo/VoxCPM2-ONNX/resolve/78f54fc97ac9401802e7f79027e81b33f711a7b0/"
     Private Const Nuget As String = "https://api.nuget.org/v3-flatcontainer/"
 
     Public Shared ReadOnly All As Asset() = {
@@ -85,26 +84,24 @@ Public Class Asset
             .Url = "https://files.pythonhosted.org/packages/d9/07/73b19acba7237928a8199c5526d9370b842bf51db457c4cbe835d7d2b9cd/imageio_ffmpeg-0.8.2-py3-none-win_amd64.whl",
             .Sha256 = "c5d528e1daa9c17c71d7a600c31e1a0983ca739a20dd014159b2b7431b0b1ea7",
             .Extract = New Dictionary(Of String, String) From {{"imageio_ffmpeg/binaries/ffmpeg-win-x86_64-*.exe", "ffmpeg.exe"}}},
-        New Asset With {.Id = "c_tokenizer_json", .Title = "Chatterbox", .Folder = "actor", .FileName = "tokenizer.json", .Size = 71798, .Url = Actor_ & "tokenizer.json",
-            .Sha256 = "29d48c4a178f6af3ad5130097c34744639e9294847b38a7b912c8c68027cb819"},
-        New Asset With {.Id = "c_embed_tokens_onnx_data", .Title = "Chatterbox", .Folder = "actor", .FileName = "embed_tokens.onnx_data", .Size = 68390912, .Url = Actor_ & "onnx/embed_tokens.onnx_data",
-            .Sha256 = "2a15f7dd73b2ee47f6edf87740324011594b5a528ed6471ae55e327ed6cad68c"},
-        New Asset With {.Id = "c_speech_encoder_onnx", .Title = "Chatterbox", .Folder = "actor", .FileName = "speech_encoder.onnx", .Size = 1184608, .Url = Actor_ & "onnx/speech_encoder.onnx",
-            .Sha256 = "8f1c8a0f89b77bf9cd5dd8f2e034eb2c79dc00fe70d41196b28c257643b00ccb"},
-        New Asset With {.Id = "c_speech_encoder_onnx_data", .Title = "Chatterbox", .Folder = "actor", .FileName = "speech_encoder.onnx_data", .Size = 591274880, .Url = Actor_ & "onnx/speech_encoder.onnx_data",
-            .Sha256 = "92f8f290fc9720e169bc2412c507209e20b03f6564bc3243739e25c56f7dfb8f"},
-        New Asset With {.Id = "c_turbo_onnx", .Title = "Chatterbox Turbo", .Folder = "turbo", .FileName = "conditional_decoder.onnx", .Size = 1889468, .Url = Turbo & "conditional_decoder.onnx",
-            .Sha256 = "8c43f3a1d0ddb1a86e226a244d7cda5396c67f5c6412789c23900c646e3ffc50"},
-        New Asset With {.Id = "c_turbo_onnx_data", .Title = "Chatterbox Turbo", .Folder = "turbo", .FileName = "conditional_decoder.onnx_data", .Size = 768593792, .Url = Turbo & "conditional_decoder.onnx_data",
-            .Sha256 = "05f162a519f3e9abaf0b7337ae037f4af8b2b30c4455d39b2c61ed3a9b2b5476"},
-        New Asset With {.Id = "c_language_model_q4_onnx", .Title = "Chatterbox", .Folder = "actor", .FileName = "language_model_q4.onnx", .Size = 227911, .Url = Actor_ & "onnx/language_model_q4.onnx",
-            .Sha256 = "7f8cdca83b2493536cbf3acf421199808a3d68736f55f4eabd20ef8a99da4313"},
-        New Asset With {.Id = "c_language_model_q4_onnx_data", .Title = "Chatterbox", .Folder = "actor", .FileName = "language_model_q4.onnx_data", .Size = 353621248, .Url = Actor_ & "onnx/language_model_q4.onnx_data",
-            .Sha256 = "e79ab8784122a501718868b9631ff46e151c552d9b24e50f25d721f375e3526c"},
-        New Asset With {.Id = "g_language_model_fp16_onnx", .Title = "Chatterbox", .Folder = "actor", .FileName = "language_model_fp16.onnx", .Size = 172657, .Url = Actor_ & "onnx/language_model_fp16.onnx",
-            .Sha256 = "0c36a5bbbc2a4ed8c345033896612cd320fd0971a0f5e6447ab4cdd2d7f22e36"},
-        New Asset With {.Id = "g_language_model_fp16_onnx_data", .Title = "Chatterbox", .Folder = "actor", .FileName = "language_model_fp16.onnx_data", .Size = 1040316416, .Url = Actor_ & "onnx/language_model_fp16.onnx_data",
-            .Sha256 = "16dca11ae994e78427fa3090cc6faf347a15988ca40809c1bd9f2721f3b759a0"},
+        New Asset With {.Id = "x_tokenizer", .Title = "VoxCPM2", .Folder = "vox", .FileName = "tokenizer.json", .Size = 3676772, .Url = Vox & "tokenizer.json",
+            .Sha256 = "f8984687e4a92a3503d521396d454b7d68e9fdaab2a0288eb3536c7c1aa4bc20"},
+        New Asset With {.Id = "x_text_embed_q4", .Title = "VoxCPM2", .Folder = "vox", .FileName = "text_embed_q4.onnx", .Size = 94013799, .Url = Vox & "onnx/text_embed_q4.onnx",
+            .Sha256 = "1d74eabef2f84b3ee55b1924a22048022cc32762301d2019efdade11a0828347"},
+        New Asset With {.Id = "x_base_lm_q4", .Title = "VoxCPM2", .Folder = "vox", .FileName = "base_lm_q4.onnx", .Size = 860667961, .Url = Vox & "onnx/base_lm_q4.onnx",
+            .Sha256 = "4f169f433bf9dbf2f35beaaba7b0c27fb666c5f32b657cb246376632b8024304"},
+        New Asset With {.Id = "x_residual_lm_q4", .Title = "VoxCPM2", .Folder = "vox", .FileName = "residual_lm_q4.onnx", .Size = 236262053, .Url = Vox & "onnx/residual_lm_q4.onnx",
+            .Sha256 = "1ad3b35969040f2e254b66dd1b016e10a5e2c2dbee2df63818f6e87edb95c032"},
+        New Asset With {.Id = "x_bridge_q4", .Title = "VoxCPM2", .Folder = "vox", .FileName = "bridge_q4.onnx", .Size = 9209030, .Url = Vox & "onnx/bridge_q4.onnx",
+            .Sha256 = "5b9b494640a7811e38ccd582d467b1b851eb845e0838e4bbe984899e4e1df66b"},
+        New Asset With {.Id = "x_feat_encoder_q4", .Title = "VoxCPM2", .Folder = "vox", .FileName = "feat_encoder_q4.onnx", .Size = 165510260, .Url = Vox & "onnx/feat_encoder_q4.onnx",
+            .Sha256 = "a8b7f58d769169bab18a0864457d8f12ac1f269e9c23506a3ac0c04e356701f4"},
+        New Asset With {.Id = "x_dit_step_q4", .Title = "VoxCPM2", .Folder = "vox", .FileName = "dit_step_q4.onnx", .Size = 136039200, .Url = Vox & "onnx/dit_step_q4.onnx",
+            .Sha256 = "6c92d7dac948c30843e784082438fe270cbb4e442069f3ba4d8a5ef3bb0367bb"},
+        New Asset With {.Id = "x_vae_decoder_q4c8", .Title = "VoxCPM2", .Folder = "vox", .FileName = "vae_decoder_q4c8.onnx", .Size = 51935118, .Url = Vox & "onnx/vae_decoder_q4c8.onnx",
+            .Sha256 = "1b703b656ab68c8d7546531bc367cf5442e9e1fb52c6afba08e84bd069e20f3c"},
+        New Asset With {.Id = "x_audio_encoder", .Title = "VoxCPM2", .Folder = "vox", .FileName = "audio_encoder.onnx", .Size = 192381457, .Url = VoxSample & "voxcpm2-audio-encoder.onnx",
+            .Sha256 = "2e55c583713affc0dc04499f753d815d059dccb47cec693c36eb8ea5826e5147"},
         New Asset With {.Id = "director", .Title = "Gemma 4 E4B", .Folder = "llama", .FileName = "gemma-4-E4B-it-Q4_K_M.gguf", .Size = 4977171584, .Url = "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/bfc15c382204943c3a8fff0c750b94ae2364d7a3/gemma-4-E4B-it-Q4_K_M.gguf",
             .Sha256 = "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87"},
         New Asset With {.Id = "llama-cpu", .Title = "llama.cpp", .Folder = "llama", .Size = 67110721, .Url = Nuget & "llamasharp.backend.cpu/1.1.2/llamasharp.backend.cpu.1.1.2.nupkg",
@@ -129,7 +126,7 @@ Public Class Asset
 
     ''' <summary>Live narration: the actor, the director and the ear, on top of the plain voices.</summary>
     Public Shared Function ForLive(gpu As Boolean) As String()
-        Return ForVoice().Concat(All.Where(Function(a) a.Id.StartsWith("c_") OrElse (gpu AndAlso a.Id.StartsWith("g_")) OrElse {"director", "llama-cpu", "whisper-model", If(gpu, "whisper-gpu", "whisper-cpu")}.Contains(a.Id) OrElse (gpu AndAlso a.Id = "llama-gpu")).Select(Function(a) a.Id)).ToArray()
+        Return ForVoice().Concat(All.Where(Function(a) a.Id.StartsWith("x_") OrElse {"director", "llama-cpu", "whisper-model", If(gpu, "whisper-gpu", "whisper-cpu")}.Contains(a.Id) OrElse (gpu AndAlso a.Id = "llama-gpu")).Select(Function(a) a.Id)).ToArray()
     End Function
 
     Public Shared Function ForOcr(languages As String) As String()

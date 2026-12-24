@@ -92,66 +92,65 @@ Public Module Tester
         Say(True, "finished")
     End Sub
 
-    ''' <summary>Eight steps of the model for cards, with made-up input: the numbers must be those of the processor.</summary>
-    Private Sub Steps()
-        Dim right As Single()() = {
-            ({-1.39F, 1.38F, -0.88F, -1.11F, -0.34F, -1.11F, -0.72F, -10.85F, -10.83F}),
-            ({-1.07F, 2.35F, 0.03F, -0.55F, 1.34F, -0.66F, 0.07F, -11.06F, -11.02F}),
-            ({0.48F, 0.52F, -0.56F, -2.10F, -0.42F, -1.92F, -1.37F, -11.52F, -11.49F}),
-            ({-0.19F, 0.66F, 0.09F, -1.02F, 0.00F, -1.03F, -0.24F, -9.76F, -9.76F}),
-            ({-1.73F, -0.62F, -0.52F, -1.56F, 0.13F, -1.09F, -0.84F, -6.67F, -6.65F}),
-            ({-1.36F, 0.01F, -0.44F, -1.27F, -0.90F, -1.84F, -1.49F, -8.84F, -8.80F}),
-            ({-0.25F, 1.09F, 1.15F, -0.81F, 0.60F, -1.00F, 0.07F, -6.58F, -6.51F}),
-            ({-0.81F, 0.15F, -0.79F, -1.86F, -1.08F, -1.87F, -1.23F, -8.75F, -8.72F})}
-        Dim clock = Stopwatch.StartNew(), dir = Path.Combine(Paths.Tools, "actor")
-        Using so As New Microsoft.ML.OnnxRuntime.SessionOptions
-            so.EnableMemoryPattern = False
-            so.AddFreeDimensionOverrideByName("rows", 4)
-            Gpu.Attach(so, Nothing)
-            Using m As New Microsoft.ML.OnnxRuntime.InferenceSession(Actor.CardModel(dir), so), r As New CardRunner(m, Path.Combine(dir, "language_model_fp16.onnx_data"), 2)
-                Say(True, $"model for cards opened in {clock.Elapsed.TotalSeconds:0.0} s")
-                For i = 0 To right.Length - 1
-                    clock.Restart()
-                    ' the second line starts two steps later: the two must not disturb each other
-                    Dim first = i, second = Math.Max(0, i - 2)
-                    For b = 0 To 3
-                        Dim n = If(b < 2, first, second)
-                        For j = 0 To 1023 : r.Input(b * 1024 + j) = CSng(0.4 * Math.Sin(n * 7.1 + j * (0.37 + n * 0.05) + (b Mod 2) * 1.3)) : Next
-                    Next
-                    r.Place(0, first)
-                    r.Place(1, second)
-                    r.Go()
-                    Dim far = Enumerable.Range(0, 9).Max(Function(q) Math.Max(Math.Abs(r.Scores(q * 1024) - right(first)(q)), Math.Abs(r.Scores(2 * 8194 + q * 1024) - right(second)(q))))
-                    Say(far < 0.1, $"step {i}: {clock.Elapsed.TotalSeconds:0.00} s, off by {far:0.000}")
-                Next
+    ''' <summary>A few steps with made-up input: the numbers of the card must be those of the processor.</summary>
+    Private Sub Steps(dir As String)
+        Dim names = {"processor", "card"}, runs(1) As Stepper, lines_(1)() As Actor.Line, clock = Stopwatch.StartNew()
+        For k = 0 To 1
+            Using so As New Microsoft.ML.OnnxRuntime.SessionOptions
+                so.AddFreeDimensionOverrideByName("lines", 2)
+                so.AddFreeDimensionOverrideByName("take", Stepper.CardTake)
+                If k = 1 Then so.EnableMemoryPattern = False : Gpu.Attach(so, Nothing)
+                clock.Restart()
+                runs(k) = New Stepper(New Microsoft.ML.OnnxRuntime.InferenceSession(Actor.StepModel(dir), so), 2, Stepper.CardTake, k = 1)
+                Say(True, $"model on the {names(k)} opened in {clock.Elapsed.TotalSeconds:0.0} s")
             End Using
-        End Using
+            ' lines of different lengths: the two must not disturb each other
+            lines_(k) = {20, 7}.Select(Function(n) New Actor.Line(Enumerable.Range(0, n * 2048).Select(Function(j) CSng(0.4 * Math.Sin(j * 0.37 + n))).ToArray(), 5, "x", 2, n, 100, CancellationToken.None)).ToArray()
+        Next
+        For i = 0 To 3
+            Dim took = ""
+            For k = 0 To 1
+                clock.Restart()
+                runs(k).Begin(lines_(k))
+                runs(k).Go()
+                took &= $" {clock.Elapsed.TotalSeconds:0.0} s on the {names(k)}"
+            Next
+            Dim far = 0.0
+            For n = 0 To 1
+                Dim l = lines_(0)(n), speaks = l.At >= l.Length, from = n
+                If speaks Then far = Math.Max(far, Enumerable.Range(from * 256, 256).Max(Function(q) Math.Abs(runs(0).Patches(q) - runs(1).Patches(q))))
+                far = Math.Max(far, Enumerable.Range(from * 2, 2).Max(Function(q) Math.Abs(runs(0).Ends(q) - runs(1).Ends(q))) / 10)
+                For k = 0 To 1
+                    ' both go on from the processor's patch
+                    If speaks Then lines_(k)(n).Found.Add(runs(0).Patches.Skip(n * 256).Take(256).ToArray())
+                    lines_(k)(n).At = If(speaks, lines_(k)(n).At + 1, Math.Min(l.Length, lines_(k)(n).At + Stepper.CardTake))
+                Next
+            Next
+            Say(far < 0.35, $"step {i}: off by {far:0.000};{took}")
+        Next
+        runs(0).Dispose() : runs(1).Dispose()
     End Sub
 
-    ''' <summary>The model for cards on DirectML. Whole lines would take hours on the software card.</summary>
+    ''' <summary>The expressive voice on DirectML. Whole lines would take hours on the software card.</summary>
     Private Sub OnCard()
         SoftCard.Use()
         Say(True, "DirectML accepts the software card")
-        Dim clock = Stopwatch.StartNew(), rnd As New Random(1)
-        Using so As New Microsoft.ML.OnnxRuntime.SessionOptions
-            so.EnableMemoryPattern = False
-            Gpu.Attach(so, Nothing)
-            Using m As New Microsoft.ML.OnnxRuntime.InferenceSession(Path.Combine(Paths.Tools, "turbo", "conditional_decoder.onnx"), so)
-                Say(True, $"sound part opened in {clock.Elapsed.TotalSeconds:0.0} s")
-                For i = 1 To 2
+        Dim clock = Stopwatch.StartNew(), rnd As New Random(1), dir = Path.Combine(Paths.Tools, "vox")
+        Dim x = Enumerable.Range(0, 64 * 48).Select(Function(q) CSng(rnd.NextDouble() * 2 - 1)).ToArray(), waves(1)() As Single
+        For k = 0 To 1
+            Using so As New Microsoft.ML.OnnxRuntime.SessionOptions
+                If k = 1 Then so.EnableMemoryPattern = False : Gpu.Attach(so, Nothing)
+                Using m As New Microsoft.ML.OnnxRuntime.InferenceSession(Path.Combine(dir, "vae_decoder_q4c8.onnx"), so)
                     clock.Restart()
-                    Dim tokens = Enumerable.Range(0, 300).Select(Function(q) CLng(rnd.Next(6561))).ToArray()
-                    Dim feed = {Microsoft.ML.OnnxRuntime.NamedOnnxValue.CreateFromTensor("speech_tokens", New Microsoft.ML.OnnxRuntime.Tensors.DenseTensor(Of Long)(tokens, {1, 300})),
-                                Microsoft.ML.OnnxRuntime.NamedOnnxValue.CreateFromTensor("speaker_embeddings", New Microsoft.ML.OnnxRuntime.Tensors.DenseTensor(Of Single)(Enumerable.Repeat(0.05F, 192).ToArray(), {1, 192})),
-                                Microsoft.ML.OnnxRuntime.NamedOnnxValue.CreateFromTensor("speaker_features", New Microsoft.ML.OnnxRuntime.Tensors.DenseTensor(Of Single)(Enumerable.Repeat(-6.0F, 40000).ToArray(), {1, 500, 80}))}
-                    Using r = m.Run(feed)
-                        Dim w = r.First().AsTensor(Of Single)().ToArray()
-                        Say(w.Length = 48000 AndAlso w.All(Function(v) Single.IsFinite(v) AndAlso Math.Abs(v) < 2), $"sound part, 2 s of sound in {clock.Elapsed.TotalSeconds:0.0} s, {w.Length} samples")
-                    End Using
-                Next
+                    Using r = m.Run({Microsoft.ML.OnnxRuntime.NamedOnnxValue.CreateFromTensor("latents", New Microsoft.ML.OnnxRuntime.Tensors.DenseTensor(Of Single)(x, {1, 64, 48}))}) : waves(k) = r.First().AsTensor(Of Single)().ToArray() : End Using
+                    Dim w = waves(k)
+                    Say(w.Length = 12 * 7680 AndAlso w.All(Function(v) Single.IsFinite(v)), $"sound part, 1.9 s of sound in {clock.Elapsed.TotalSeconds:0.0} s")
+                End Using
             End Using
-        End Using
-        Steps()
+        Next
+        Dim off = Enumerable.Range(0, waves(0).Length).Max(Function(q) Math.Abs(waves(0)(q) - waves(1)(q)))
+        Say(off < 0.05, $"sound part of the card is off by {off:0.000}")
+        Steps(dir)
     End Sub
 
     ''' <summary>A very small book through the whole of live narration. Needs the big downloads, so it is not part of the usual test.</summary>
