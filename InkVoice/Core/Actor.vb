@@ -208,7 +208,7 @@ Public Class Actor
             If _soundOnCard Then
                 Try
                     If _sound Is Nothing Then _sound = Open(SoundFile, True)
-                    size = (found.Count + SoundStep - 1) \ SoundStep * SoundStep
+                    size = ((found.Count + SoundStep - 1) \ SoundStep) * SoundStep
                     wave = Decode(found, size)
                     If Not wave.All(Function(x) Single.IsFinite(x)) Then Throw New InvalidDataException("unusable numbers")
                 Catch ex As Exception When Fails(ex) OrElse TypeOf ex Is InvalidDataException
