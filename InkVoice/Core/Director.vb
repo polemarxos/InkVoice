@@ -199,19 +199,26 @@ Public Class Director
         Dim sb As New StringBuilder
         ' always the best word; the grammar looks at a few words first, not at the whole dictionary for every one
         Using pipe As New DefaultSamplingPipeline With {.Temperature = 0, .TopK = 40, .TopP = 1, .MinP = 0, .TypicalP = 1, .RepeatPenalty = 1, .Grammar = New Grammar(grammar_, "root"), .GrammarOptimization = DefaultSamplingPipeline.GrammarOptimizationMode.Extended}
-            Dim ex As New StatelessExecutor(_weights, _params)
+            Dim ex As New StatelessExecutor(_weights, _params), clock = Stopwatch.StartNew(), n = 0
             Dim e = ex.InferAsync("<|turn>user" & vbLf & prompt & "<turn|>" & vbLf & "<|turn>model" & vbLf, New InferenceParams With {.MaxTokens = max, .AntiPrompts = {"<turn|>"}, .SamplingPipeline = pipe}, ct).GetAsyncEnumerator(ct)
             Try
                 While e.MoveNextAsync().AsTask().GetAwaiter().GetResult()
+                    If n = 0 Then _reading += clock.Elapsed.TotalSeconds : clock.Restart()
+                    n += 1
                     sb.Append(e.Current)
                     If e.Current.Contains(vbLf) Then line?.Invoke()
                 End While
             Finally
                 e.DisposeAsync().AsTask().GetAwaiter().GetResult()
+                _writing += clock.Elapsed.TotalSeconds
+                _words += n
             End Try
         End Using
         Return sb.ToString()
     End Function
+
+    Private _reading, _writing As Double
+    Private _words As Integer
 
     Public Shared Function Prompt(all As List(Of Act), first As Integer, last As Integer, cast As IEnumerable(Of CastMember)) As String
         Dim sb As New StringBuilder
@@ -267,7 +274,7 @@ Public Class Director
                 i = z + 1
             End While
         Next
-        If done > 0 Then Log.Write($"The director went through {done} lines in {clock.Elapsed.TotalSeconds:0} s")
+        If done > 0 Then Log.Write($"The director went through {done} lines in {clock.Elapsed.TotalSeconds:0} s: reading {_reading:0} s, answering {_writing:0} s for {_words} words")
         GiveVoices(cast, narrator)
     End Sub
 

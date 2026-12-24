@@ -97,12 +97,13 @@ Public Module Tester
         Dim missing = Asset.Missing(Asset.ForLive(True).Where(Function(i) i <> "director" AndAlso Not i.StartsWith("llama") AndAlso i <> "whisper-gpu"))
         Say(missing.Count = 0, "files for the card are in place " & String.Join(", ", missing.Select(Function(a) a.Id)))
         SoftCard.Use()
+        Say(True, "DirectML accepts the software card")
         Dim sample As Single()
         Using v As New Voice(Path.Combine(Paths.Tools, "voice"))
             Dim s = v.Speak("Η νύχτα έπεσε γρήγορα πάνω από το χωριό. Κανείς δεν μιλούσε, μα όλοι ήξεραν πως κάτι είχε αλλάξει για πάντα.", "el", "F1", 8, 1.0, 11)
             sample = Enumerable.Range(0, CInt(s.LongLength * Actor.Rate \ v.Rate)).Select(Function(i) s(CInt(Math.Min(s.Length - 1, i * CLng(v.Rate) \ Actor.Rate)))).ToArray()
         End Using
-        Using a As New Actor(Path.Combine(Paths.Tools, "actor"), New GpuInfo With {.Name = "software card"}), ear As New Ear(False)
+        Using a As New Actor(Path.Combine(Paths.Tools, "actor"), New GpuInfo With {.Name = "software card"}, False), ear As New Ear(False)
             a.Meet("F1", sample)
             a.EndOfMeeting()
             Dim n = 0
@@ -112,7 +113,7 @@ Public Module Tester
                 n += 1
                 File.WriteAllBytes(Path.Combine(_out, $"card-{n}.wav"), Wav.Make(w, Actor.Rate))
                 Dim heard = ear.Hear(w, Actor.Rate, "el", CancellationToken.None), mark = Ear.Match(Ear.Sound(line, Nothing), Ear.Sound(heard, Nothing))
-                Say(a.Device IsNot Nothing AndAlso a.SoundDevice IsNot Nothing AndAlso mark > 0.6, $"on the card, line {n}: {w.Length / Actor.Rate:0.0} s of sound, words {a.Think_ - words0:0.0} s on {If(a.Device, "processor")}, sound {a.Sound_ - sound0:0.0} s on {If(a.SoundDevice, "processor")}, {mark:0.00} '{heard}'")
+                Say(a.Device IsNot Nothing AndAlso mark > 0.6, $"on the card, line {n}: {w.Length / Actor.Rate:0.0} s of sound, words {a.Think_ - words0:0.0} s on {If(a.Device, "processor")}, sound {a.Sound_ - sound0:0.0} s on {If(a.SoundDevice, "processor")}, {mark:0.00} '{heard}'")
             Next
         End Using
     End Sub

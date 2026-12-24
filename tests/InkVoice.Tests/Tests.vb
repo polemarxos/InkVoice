@@ -429,7 +429,7 @@ Public Class ActTests
 
     <Fact>
     Public Sub Names_of_scanner_files_are_not_chapters()
-        For Each t In {"2013_01_25_20_21_18", "IMG_0012", "scan0001.jpg", "Σάρωση 20130125"} : Assert.True(PagesReader.LooksLikeFile(t), t) : Next
-        For Each t In {"1", "12", "Κεφάλαιο 1", "1984", "Chapter 12: 1821", "Το 1922"} : Assert.False(PagesReader.LooksLikeFile(t) AndAlso t.Length > 4, t) : Next
+        For Each s In {"2013_01_25_20_21_18", "IMG_0012", "scan0001.jpg", "Σάρωση 20130125"} : Assert.True(PagesReader.LooksLikeFile(s), s) : Next
+        For Each s In {"1", "12", "Κεφάλαιο 1", "Chapter 12: 1821", "Το 1922"} : Assert.False(PagesReader.LooksLikeFile(s), s) : Next
     End Sub
 End Class

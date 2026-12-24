@@ -96,7 +96,7 @@ jobs:
           New-Item -ItemType Directory -Force $out | Out-Null
           $p = Start-Process publish\InkVoice.exe -ArgumentList @('--selftest', $out, (Join-Path $pwd 'tests\InkVoice.Tests\Data'), '${{ matrix.what }}') -PassThru
           $null = $p.Handle
-          $done = $p.WaitForExit(4200000)
+          $done = $p.WaitForExit(1200000)
           if (-not $done) { Stop-Process $p -Force }
           if (Test-Path "$out\selftest.txt") { Get-Content "$out\selftest.txt" -Encoding utf8 }
           if (Test-Path publish\inkvoice.log) { Get-Content publish\inkvoice.log -Encoding utf8 -Tail 40 }

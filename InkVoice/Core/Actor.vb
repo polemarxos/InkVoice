@@ -49,7 +49,7 @@ Public Class Actor
     ' places of the tables inside embed_tokens.onnx_data, in rows
     Private Const RowMood As Integer = 0, RowText As Integer = 1, RowSpeech As Integer = 2353, RowTextPos As Integer = 10547, RowSpeechPos As Integer = 12597
 
-    Public Sub New(dir As String, gpu As GpuInfo)
+    Public Sub New(dir As String, gpu As GpuInfo, Optional soundOnCard As Boolean = True)
         _dir = dir
         _gpu = gpu
         Engines.UseOnnx()
@@ -73,7 +73,7 @@ Public Class Actor
             Next
         End Using
         _lmGpu = gpu IsNot Nothing
-        _decGpu = gpu IsNot Nothing
+        _decGpu = gpu IsNot Nothing AndAlso soundOnCard
         ' opening the sound part takes a minute or two, so it starts right away, next to the rest of the work
         _early = Task.Run(Function() Open("conditional_decoder", _decGpu))
     End Sub
