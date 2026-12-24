@@ -62,7 +62,7 @@ Public Class Maker
     ''' <summary>The graphics card takes one sentence at a time; three keep it busy.</summary>
     Private ReadOnly Property Threads As Integer
         Get
-            If _stage IsNot Nothing Then Return 1
+            If _stage IsNot Nothing Then Return _stage.Together
             Return If(_voice.Card IsNot Nothing, 3, DefaultThreads())
         End Get
     End Property

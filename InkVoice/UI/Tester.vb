@@ -106,16 +106,22 @@ Public Module Tester
         Dim clock = Stopwatch.StartNew(), dir = Path.Combine(Paths.Tools, "actor")
         Using so As New Microsoft.ML.OnnxRuntime.SessionOptions
             so.EnableMemoryPattern = False
+            so.AddFreeDimensionOverrideByName("rows", 4)
             Gpu.Attach(so, Nothing)
-            Using m As New Microsoft.ML.OnnxRuntime.InferenceSession(Actor.CardModel(dir), so), r As New CardRunner(m, Path.Combine(dir, "language_model_fp16.onnx_data"))
+            Using m As New Microsoft.ML.OnnxRuntime.InferenceSession(Actor.CardModel(dir), so), r As New CardRunner(m, Path.Combine(dir, "language_model_fp16.onnx_data"), 2)
                 Say(True, $"model for cards opened in {clock.Elapsed.TotalSeconds:0.0} s")
                 For i = 0 To right.Length - 1
                     clock.Restart()
-                    For b = 0 To 1
-                        For j = 0 To 1023 : r.Input(b * 1024 + j) = CSng(0.4 * Math.Sin(i * 7.1 + j * (0.37 + i * 0.05) + b * 1.3)) : Next
+                    ' the second line starts two steps later: the two must not disturb each other
+                    Dim first = i, second = Math.Max(0, i - 2)
+                    For b = 0 To 3
+                        Dim n = If(b < 2, first, second)
+                        For j = 0 To 1023 : r.Input(b * 1024 + j) = CSng(0.4 * Math.Sin(n * 7.1 + j * (0.37 + n * 0.05) + (b Mod 2) * 1.3)) : Next
                     Next
-                    r.Go(i)
-                    Dim at = i, far = Enumerable.Range(0, 9).Max(Function(q) Math.Abs(r.Scores(q * 1024) - right(at)(q)))
+                    r.Place(0, first)
+                    r.Place(1, second)
+                    r.Go()
+                    Dim far = Enumerable.Range(0, 9).Max(Function(q) Math.Max(Math.Abs(r.Scores(q * 1024) - right(first)(q)), Math.Abs(r.Scores(2 * 8194 + q * 1024) - right(second)(q))))
                     Say(far < 0.1, $"step {i}: {clock.Elapsed.TotalSeconds:0.00} s, off by {far:0.000}")
                 Next
             End Using
@@ -126,6 +132,25 @@ Public Module Tester
     Private Sub OnCard()
         SoftCard.Use()
         Say(True, "DirectML accepts the software card")
+        Dim clock = Stopwatch.StartNew(), rnd As New Random(1)
+        Using so As New Microsoft.ML.OnnxRuntime.SessionOptions
+            so.EnableMemoryPattern = False
+            Gpu.Attach(so, Nothing)
+            Using m As New Microsoft.ML.OnnxRuntime.InferenceSession(Path.Combine(Paths.Tools, "turbo", "conditional_decoder.onnx"), so)
+                Say(True, $"sound part opened in {clock.Elapsed.TotalSeconds:0.0} s")
+                For i = 1 To 2
+                    clock.Restart()
+                    Dim tokens = Enumerable.Range(0, 300).Select(Function(q) CLng(rnd.Next(6561))).ToArray()
+                    Dim feed = {Microsoft.ML.OnnxRuntime.NamedOnnxValue.CreateFromTensor("speech_tokens", New Microsoft.ML.OnnxRuntime.Tensors.DenseTensor(Of Long)(tokens, {1, 300})),
+                                Microsoft.ML.OnnxRuntime.NamedOnnxValue.CreateFromTensor("speaker_embeddings", New Microsoft.ML.OnnxRuntime.Tensors.DenseTensor(Of Single)(Enumerable.Repeat(0.05F, 192).ToArray(), {1, 192})),
+                                Microsoft.ML.OnnxRuntime.NamedOnnxValue.CreateFromTensor("speaker_features", New Microsoft.ML.OnnxRuntime.Tensors.DenseTensor(Of Single)(Enumerable.Repeat(-6.0F, 40000).ToArray(), {1, 500, 80}))}
+                    Using r = m.Run(feed)
+                        Dim w = r.First().AsTensor(Of Single)().ToArray()
+                        Say(w.Length = 48000 AndAlso w.All(Function(v) Single.IsFinite(v) AndAlso Math.Abs(v) < 2), $"sound part, 2 s of sound in {clock.Elapsed.TotalSeconds:0.0} s, {w.Length} samples")
+                    End Using
+                Next
+            End Using
+        End Using
         Steps()
     End Sub
 

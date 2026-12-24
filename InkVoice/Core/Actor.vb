@@ -36,7 +36,8 @@ Public Class Actor
     Private ReadOnly _vocab As Dictionary(Of String, Integer)
     Private ReadOnly _merges As New Dictionary(Of (String, String), Integer)
     Private ReadOnly _people As New Dictionary(Of String, Person)
-    Private ReadOnly _gate As New Object
+    ' one for the words on the processor, one for the sound, one for everything about the card and the people
+    Private ReadOnly _words, _voicing, _gate As New Object
 
     Private Class Person
         Public Cond As Single()
@@ -74,8 +75,14 @@ Public Class Actor
         End Using
         _lmGpu = gpu IsNot Nothing
         _decGpu = gpu IsNot Nothing AndAlso soundOnCard
-        ' opening the sound part takes a minute or two, so it starts right away, next to the rest of the work
-        _early = Task.Run(Function() Open("conditional_decoder", _decGpu))
+        _early = Task.Run(Function() Open(SoundModel, _decGpu))
+        ' the sound part of earlier versions
+        For Each old In {"conditional_decoder.onnx", "conditional_decoder.onnx_data"}
+            Try
+                File.Delete(Path.Combine(dir, old))
+            Catch ex As IOException
+            End Try
+        Next
     End Sub
 
     ''' <summary>Name of the graphics card while the language part runs on it.</summary>
@@ -85,13 +92,16 @@ Public Class Actor
         End Get
     End Property
 
+    Private Const SoundModel As String = "../turbo/conditional_decoder", CardFile As String = "language_model_card"
+
     Private Function Open(name As String, gpu As Boolean) As InferenceSession
         Dim f = Path.Combine(_dir, name & ".onnx")
-        If Not gpu Then Return New InferenceSession(f, If(name = "conditional_decoder", _sound, _cpu))
+        If Not gpu Then Return New InferenceSession(f, If(name = SoundModel, _sound, _cpu))
         Using so As New SessionOptions
             so.EnableMemoryPattern = False
             so.ExecutionMode = Microsoft.ML.OnnxRuntime.ExecutionMode.ORT_SEQUENTIAL
             so.LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR
+            If name = CardFile Then so.AddFreeDimensionOverrideByName("rows", 2 * Lines)
             InkVoice.Gpu.Attach(so, _gpu)
             Return New InferenceSession(f, so)
         End Using
@@ -101,7 +111,7 @@ Public Class Actor
 
     ''' <param name="wave">Mono samples at 24 kHz, about ten seconds of clear speech in the language of the book.</param>
     Public Sub Meet(id As String, wave As Single())
-        If _people.ContainsKey(id) Then Return
+        If Knows(id) Then Return
         If wave.Length < Rate * 2 Then Throw New BookException(Lang.T("Το δείγμα φωνής είναι πολύ σύντομο. Χρειάζονται τουλάχιστον 5 δευτερόλεπτα.", "The voice sample is too short. At least 5 seconds are needed."))
         ' always the same length: a graphics card prepares itself anew for every new size
         Array.Resize(wave, Rate * 10)
@@ -109,12 +119,13 @@ Public Class Actor
         Using r = _enc.Run({NamedOnnxValue.CreateFromTensor("audio_values", New DenseTensor(Of Single)(wave, {1, wave.Length}))})
             Dim v = r.ToDictionary(Function(x) x.Name)
             Dim f = v("speaker_features").AsTensor(Of Single)()
-            _people(id) = New Person With {.Cond = v("audio_features").AsTensor(Of Single)().ToArray(), .Tokens = v("audio_tokens").AsTensor(Of Long)().ToArray(), .Face = v("speaker_embeddings").AsTensor(Of Single)().ToArray(), .Features = f.ToArray(), .Frames = f.Dimensions.ToArray()(1)}
+            Dim p = New Person With {.Cond = v("audio_features").AsTensor(Of Single)().ToArray(), .Tokens = v("audio_tokens").AsTensor(Of Long)().ToArray(), .Face = v("speaker_embeddings").AsTensor(Of Single)().ToArray(), .Features = f.ToArray(), .Frames = f.Dimensions.ToArray()(1)}
+            SyncLock _people : _people(id) = p : End SyncLock
         End Using
     End Sub
 
     Public Function Knows(id As String) As Boolean
-        Return _people.ContainsKey(id)
+        SyncLock _people : Return _people.ContainsKey(id) : End SyncLock
     End Function
 
     ''' <summary>The voices are known: the part that listens to samples is not needed any more.</summary>
@@ -162,24 +173,31 @@ Public Class Actor
 
     ' ---------- speaking ----------
 
+    ''' <summary>May be called for several lines at the same time: a card finds the words of all of them together.</summary>
     Public Function Speak(text As String, language As String, person As String, how As Manner, seed As Integer, ct As CancellationToken) As Single()
-        SyncLock _gate
-            Dim who = _people(person)
-            Dim ids = Codes(text, language)
-            Dim limit = Math.Min(1000, 60 + text.Length * 5), clock = Stopwatch.StartNew()
-            Dim spoken As List(Of Long) = Nothing
-            If _lmGpu Then
-                Try
-                    spoken = ThinkOnCard(person, who, ids, how, seed, limit, ct)
-                Catch ex As Exception When Fails(ex) OrElse TypeOf ex Is InvalidDataException
-                    LeaveCard(ex)
-                End Try
-            End If
-            If spoken Is Nothing Then spoken = Think(who, ids, how, seed, limit, ct)
-            If spoken.Count < 3 Then Return {}
-            Think_ += clock.Elapsed.TotalSeconds
-            clock.Restart()
-            Dim said = spoken.Count
+        Dim who As Person
+        SyncLock _people : who = _people(person) : End SyncLock
+        Dim ids = Codes(text, language), limit = Math.Min(1000, 60 + text.Length * 5), spoken As List(Of Long) = Nothing
+        Dim pump = CardPump_()
+        If pump IsNot Nothing Then
+            Try
+                spoken = pump.Say(New CardLine(Opening(who, ids, how), who.Cond.Length \ Wide, person, how.Hold, seed, limit, ct)).GetAwaiter().GetResult()
+            Catch ex As Exception When Fails(ex) OrElse TypeOf ex Is InvalidDataException OrElse TypeOf ex Is ObjectDisposedException
+                LeaveCard(ex)
+            End Try
+        End If
+        If _gone Then Throw New OperationCanceledException()
+        If spoken Is Nothing Then
+            SyncLock _words
+                Dim t = Stopwatch.StartNew()
+                spoken = Think(who, ids, how, seed, limit, ct)
+                _think += t.Elapsed.TotalSeconds
+            End SyncLock
+        End If
+        If spoken.Count < 3 Then Return {}
+        SyncLock _voicing
+            ct.ThrowIfCancellationRequested()
+            Dim said = spoken.Count, clock = Stopwatch.StartNew()
             ' full steps of two seconds with silence at the end, for the same reason
             If _decGpu Then spoken.AddRange(Enumerable.Repeat(Quiet, (50 - said Mod 50) Mod 50))
             Dim tokens = who.Tokens.Concat(spoken).ToArray()
@@ -222,7 +240,7 @@ Public Class Actor
             If Not _sizes.Add(size) Then _cardTimes.Add(perSecond)
             If _other Is Nothing Then
                 If _cardTimes.Count < 5 Then Return
-                If _cardTimes.Average() < 0.15 Then _settled = True Else _other = Task.Run(Function() Open("conditional_decoder", False))
+                If _cardTimes.Average() < 0.15 Then _settled = True Else _other = Task.Run(Function() Open(SoundModel, False))
             ElseIf _other.IsCompletedSuccessfully Then
                 _aside = _dec
                 _dec = _other.Result
@@ -252,7 +270,24 @@ Public Class Actor
     Private Const Quiet As Long = 4254, PerToken As Integer = 960
 
     ''' <summary>Seconds spent so far on finding the words, and on turning them into sound.</summary>
-    Public Property Think_ As Double
+    Public ReadOnly Property Think_ As Double
+        Get
+            Return _think + If(_pump?.Busy, 0)
+        End Get
+    End Property
+    Private _think As Double
+
+    ''' <summary>How many lines are spoken at the same time.</summary>
+    Public ReadOnly Property Lines As Integer
+        Get
+            If Not _lmGpu Then Return 1
+            ' every line keeps about 400 MB on the card; the models and Windows need about 4 GB
+            Return If(ForceLines > 0, ForceLines, Math.Clamp(CInt(Math.Floor((_gpu.VramGb - 3.5) / 1.2)), 1, 8))
+        End Get
+    End Property
+    ''' <summary>For tests.</summary>
+    Public Shared Property ForceLines As Integer
+
     Public Property Sound_ As Double
 
     Public ReadOnly Property SoundDevice As String
@@ -264,79 +299,185 @@ Public Class Actor
     ''' <summary>The card gives errors or nonsense: from now on the processor does the words.</summary>
     Public Sub LeaveCard(ex As Exception)
         SyncLock _gate
-            If Not _lmGpu Then Return
+            If Not _lmGpu OrElse _gone Then Return
             Log.Write("The expressive voice does not run on the graphics card, using the processor", ex)
             _lmGpu = False
-            _head = Nothing
-            _runner?.Dispose() : _runner = Nothing
-            _lm?.Dispose() : _lm = Nothing
+            _think += If(_pump?.Busy, 0)
+            _pump?.Dispose() : _pump = Nothing
         End SyncLock
     End Sub
 
     ' ---------- the words, on a graphics card ----------
 
-
-    Private _runner As CardRunner
-    Private _head As String
+    Private _pump As CardPump
+    Private _gone As Boolean
 
     ''' <summary>The same model with fixed sizes, which DirectML needs. It uses the big file of the other one.</summary>
     Public Shared Function CardModel(dir As String) As String
-        Dim f = Path.Combine(dir, "language_model_card.onnx")
-        Using st = GetType(Actor).Assembly.GetManifestResourceStream("card.onnx")
+        Dim f = Path.Combine(dir, CardFile & ".onnx")
+        Using st = GetType(Actor).Assembly.GetManifestResourceStream("card.onnx"), m As New MemoryStream
             If st Is Nothing Then Throw New InvalidDataException("card.onnx is missing from the app")
-            If Not File.Exists(f) OrElse New FileInfo(f).Length <> st.Length Then
-                Using o = File.Create(f) : st.CopyTo(o) : End Using
-            End If
+            st.CopyTo(m)
+            If Not File.Exists(f) OrElse Not File.ReadAllBytes(f).AsSpan().SequenceEqual(m.ToArray()) Then File.WriteAllBytes(f, m.ToArray())
         End Using
         Return f
     End Function
 
-    ''' <summary>
-    ''' One position after the other. What the model remembers stays in the memory of the card and is written in place, so
-    ''' nothing travels back and forth, and the card never sees a new size.
-    ''' </summary>
-    Private Function ThinkOnCard(person As String, who As Person, ids As Integer(), how As Manner, seed As Integer, limit As Integer, ct As CancellationToken) As List(Of Long)
-        If _lm Is Nothing Then
-            CardModel(_dir)
-            _lm = Open("language_model_card", True)
-            _runner = New CardRunner(_lm, Path.Combine(_dir, "language_model_fp16.onnx_data"))
-            _head = Nothing
-        End If
-        Dim rows = Opening(who, ids, how), n = rows.Length \ (2 * Wide), head = who.Cond.Length \ Wide
-        limit = Math.Min(limit, CardRunner.Room - n - 1)
-        Dim x = _runner.Input, scores = _runner.Scores
-        Dim rnd As New Random(seed), res As New List(Of Long), used As New HashSet(Of Integer) From {StartSpeech}
-        ' the same person as in the last line: the card still remembers the voice
-        Dim from = If(_head = person, head, 0)
-        _head = Nothing
-        For i = from To n - 1
-            ct.ThrowIfCancellationRequested()
-            Array.Copy(rows, i * Wide, x, 0, Wide)
-            Array.Copy(rows, (n + i) * Wide, x, Wide, Wide)
-            _runner.Go(i)
-        Next
-        For i = 0 To limit - 1
-            ct.ThrowIfCancellationRequested()
-            If scores.Any(Function(v) Not Single.IsFinite(v)) Then Throw New InvalidDataException("unusable numbers")
-            Dim k = Choose(scores, how.Hold, used, rnd)
-            If k = StopSpeech Then Exit For
-            used.Add(k)
-            If k < StartSpeech Then res.Add(k)
-            Array.Clear(x)
-            For b = 0 To 1
-                AddRow(x, b * Wide, RowSpeech + k)
-                AddRow(x, b * Wide, RowSpeechPos + i + 1)
-            Next
-            _runner.Go(n + i)
-        Next
-        _head = person
-        Return res
+    ''' <summary>Nothing when the processor does the words.</summary>
+    Private Function CardPump_() As CardPump
+        SyncLock _gate
+            If Not _lmGpu OrElse _gone Then Return Nothing
+            If _pump IsNot Nothing Then Return _pump
+            Try
+                CardModel(_dir)
+                Dim m = Open(CardFile, True)
+                _pump = New CardPump(New CardRunner(m, Path.Combine(_dir, "language_model_fp16.onnx_data"), Lines), Me)
+                Return _pump
+            Catch ex As Exception When Fails(ex) OrElse TypeOf ex Is InvalidDataException
+                LeaveCard(ex)
+                Return Nothing
+            End Try
+        End SyncLock
     End Function
+
+    ''' <summary>A line whose sounds are being found.</summary>
+    Friend Class CardLine
+        Public ReadOnly Rows As Single(), Length, Head, Limit As Integer, Person As String, Hold As Double, Rnd As Random, Ct As CancellationToken
+        Public ReadOnly Found As New List(Of Long), Used As New HashSet(Of Integer) From {StartSpeech}
+        Public ReadOnly Ready As New TaskCompletionSource(Of List(Of Long))(TaskCreationOptions.RunContinuationsAsynchronously)
+        ''' <summary>The position that comes next, and the sound that was found last.</summary>
+        Public At, Last, Count As Integer
+
+        Public Sub New(rows_ As Single(), head_ As Integer, person_ As String, hold_ As Double, seed As Integer, limit_ As Integer, ct_ As CancellationToken)
+            Rows = rows_
+            Length = rows_.Length \ (2 * Wide)
+            Head = head_ : Person = person_ : Hold = hold_ : Ct = ct_
+            Limit = Math.Min(limit_, CardRunner.Room - Length - 1)
+            Rnd = New Random(seed)
+        End Sub
+    End Class
+
+    
+    ''' <summary>
+    ''' Finds the sounds of several lines at the same time, one position of each per step. When a line is finished, the next
+    ''' one takes its place while the others go on. What the model remembers stays in the memory of the card.
+    ''' </summary>
+    Friend Class CardPump
+        Implements IDisposable
+
+        Private ReadOnly _card As CardRunner
+        Private ReadOnly _actor As Actor
+        Private ReadOnly _queue As New List(Of CardLine)
+        Private ReadOnly _thread As Thread
+        Private _end As Boolean
+        Private _broken As Exception
+        Public Property Busy As Double
+        Public Property Steps As Long
+
+        Public Sub New(card As CardRunner, actor As Actor)
+            _card = card
+            _actor = actor
+            _thread = New Thread(AddressOf Work) With {.IsBackground = True, .Name = "words on the card"}
+            _thread.Start()
+        End Sub
+
+        Public Function Say(l As CardLine) As Task(Of List(Of Long))
+            SyncLock _queue
+                If _broken IsNot Nothing Then Return Task.FromException(Of List(Of Long))(_broken)
+                If _end Then Return Task.FromException(Of List(Of Long))(New ObjectDisposedException("card"))
+                _queue.Add(l)
+                Monitor.PulseAll(_queue)
+            End SyncLock
+            Return l.Ready.Task
+        End Function
+
+        Private Sub Work()
+            Dim places(_card.Lines - 1) As CardLine, remembers(_card.Lines - 1) As String, clock As New Stopwatch
+            Try
+                Do
+                    SyncLock _queue
+                        For s = 0 To places.Length - 1
+                            If places(s) IsNot Nothing AndAlso places(s).Ct.IsCancellationRequested Then
+                                places(s).Ready.TrySetCanceled(places(s).Ct)
+                                places(s) = Nothing : remembers(s) = Nothing
+                            End If
+                            If places(s) Is Nothing AndAlso _queue.Count > 0 Then
+                                ' best a line of the person who spoke here last: the card still remembers that voice
+                                Dim who = remembers(s), i = Math.Max(0, _queue.FindIndex(Function(q) q.Person = who)), l = _queue(i)
+                                _queue.RemoveAt(i)
+                                l.At = If(l.Person = who, l.Head, 0)
+                                places(s) = l
+                                remembers(s) = l.Person
+                            End If
+                        Next
+                        If _end Then Exit Do
+                        If places.All(Function(p) p Is Nothing) Then
+                            Monitor.Wait(_queue)
+                            Continue Do
+                        End If
+                    End SyncLock
+                    clock.Restart()
+                    For s = 0 To places.Length - 1
+                        Dim l = places(s)
+                        ' an empty place runs along at position 0 and spoils what was there
+                        If l Is Nothing Then _card.Place(s, 0) : remembers(s) = Nothing : Continue For
+                        _card.Place(s, l.At)
+                        Dim o = 2 * s * Wide
+                        If l.At < l.Length Then
+                            Array.Copy(l.Rows, l.At * Wide, _card.Input, o, Wide)
+                            Array.Copy(l.Rows, (l.Length + l.At) * Wide, _card.Input, o + Wide, Wide)
+                        Else
+                            Array.Clear(_card.Input, o, 2 * Wide)
+                            For b = 0 To 1
+                                _actor.AddRow(_card.Input, o + b * Wide, RowSpeech + l.Last)
+                                _actor.AddRow(_card.Input, o + b * Wide, RowSpeechPos + l.Count)
+                            Next
+                        End If
+                    Next
+                    _card.Go()
+                    Parallel.For(0, places.Length, Sub(s)
+                                                       Dim l = places(s)
+                                                       If l Is Nothing Then Return
+                                                       l.At += 1
+                                                       If l.At < l.Length Then Return
+                                                       l.Last = Choose(_card.Scores, 2 * s * 8194, l.Hold, l.Used, l.Rnd)
+                                                       l.Count += 1
+                                                       If l.Last <> StopSpeech Then
+                                                           l.Used.Add(l.Last)
+                                                           If l.Last < StartSpeech Then l.Found.Add(l.Last)
+                                                           If l.Count < l.Limit Then Return
+                                                       End If
+                                                       places(s) = Nothing
+                                                       l.Ready.TrySetResult(l.Found)
+                                                   End Sub)
+                    Steps += 1
+                    Busy += clock.Elapsed.TotalSeconds
+                Loop
+            Catch ex As Exception
+                If TypeOf ex Is AggregateException Then ex = DirectCast(ex, AggregateException).Flatten().InnerExceptions(0)
+                SyncLock _queue : _broken = ex : End SyncLock
+            End Try
+            SyncLock _queue
+                _end = True
+                For Each l In places.Concat(_queue).Where(Function(x) x IsNot Nothing) : l.Ready.TrySetException(If(_broken, New ObjectDisposedException("card"))) : Next
+                _queue.Clear()
+            End SyncLock
+            _card.Dispose()
+        End Sub
+
+        Public Sub Dispose() Implements IDisposable.Dispose
+            SyncLock _queue
+                _end = True
+                Monitor.PulseAll(_queue)
+            End SyncLock
+            _thread.Join()
+        End Sub
+    End Class
 
     Private Function SoundPart(gpu As Boolean) As InferenceSession
         Dim e = _early
         _early = Nothing
-        Return If(e IsNot Nothing, e.GetAwaiter().GetResult(), Open("conditional_decoder", gpu))
+        Return If(e IsNot Nothing, e.GetAwaiter().GetResult(), Open(SoundModel, gpu))
     End Function
 
     Private Shared Function Fails(ex As Exception) As Boolean
@@ -372,7 +513,7 @@ Public Class Actor
                         For Each p In past : p.Dispose() : Next
                         past = outs.Skip(1).ToList()
                     End Using
-                    Dim k = Choose(logits, how.Hold, used, rnd)
+                    Dim k = Choose(logits, 0, how.Hold, used, rnd)
                     If k = StopSpeech Then Exit For
                     used.Add(k)
                     If k < StartSpeech Then res.Add(k)
@@ -419,11 +560,11 @@ Public Class Actor
         Return r
     End Function
 
-    Private Shared Function Choose(l As Single(), hold As Double, used As HashSet(Of Integer), rnd As Random) As Integer
+    Private Shared Function Choose(l As Single(), from As Integer, hold As Double, used As HashSet(Of Integer), rnd As Random) As Integer
         Const temperature As Double = 0.6, penalty As Double = 1.2, floor As Double = 0.05
-        Dim n = l.Length \ 2, p(n - 1) As Double, top = Double.MinValue
+        Dim n = 8194, p(n - 1) As Double, top = Double.MinValue
         For i = 0 To n - 1
-            Dim v = l(i) + hold * (l(i) - l(n + i))
+            Dim v = l(from + i) + hold * (l(from + i) - l(from + n + i))
             If Not Double.IsFinite(v) Then Throw New OnnxRuntimeExceptionLike()
             If used.Contains(i) Then v = If(v < 0, v * penalty, v / penalty)
             p(i) = v / temperature
@@ -449,6 +590,10 @@ Public Class Actor
     End Class
 
     Public Sub Dispose() Implements IDisposable.Dispose
+        _gone = True
+        ' lines that are still being worked on finish first
+        SyncLock _words
+        SyncLock _voicing
         SyncLock _gate
             Dim e = _early
             _early = Nothing
@@ -461,28 +606,31 @@ Public Class Actor
                                    _sound.Dispose()
                                End Sub)
             End If
-            _runner?.Dispose() : _runner = Nothing
+            _pump?.Dispose() : _pump = Nothing
             _aside?.Dispose() : _aside = Nothing
             If _other IsNot Nothing AndAlso Not _settled AndAlso Not (_other.IsCompletedSuccessfully AndAlso _dec Is _other.Result) Then _other.ContinueWith(Sub(t) If t.Status = TaskStatus.RanToCompletion Then t.Result.Dispose())
             _enc?.Dispose() : _lm?.Dispose() : _dec?.Dispose() : _cpu.Dispose()
             _enc = Nothing : _lm = Nothing : _dec = Nothing
         End SyncLock
+        End SyncLock
+        End SyncLock
     End Sub
 End Class
 
 ''' <summary>
-''' The model for cards and what it remembers. Every size is fixed. Input and Scores: two readings, one position.
+''' The model for cards and what it remembers, for several lines at the same time. Every size is fixed. A line has two
+''' readings, so two rows of Input and Scores.
 ''' </summary>
 Public Class CardRunner
     Implements IDisposable
 
     ''' <summary>How many positions fit: voice, text and sounds of one line.</summary>
-    Public Const Room As Integer = 1280
+    Public Const Room As Integer = 768
     ' where the angles are in language_model_fp16.onnx_data
     Private Const Cosines As Long = 6293504, Sines As Long = 14682112
-    Public ReadOnly Input(2 * 1024 - 1) As Single
-    Public ReadOnly Scores(2 * 8194 - 1) As Single
-    Private ReadOnly _cos(31), _sin(31), _mask(Room - 1) As Float16, _hot(Room - 1) As Boolean
+    Public ReadOnly Lines As Integer
+    Public ReadOnly Input, Scores As Single()
+    Private ReadOnly _cos, _sin, _mask As Float16(), _hot As Boolean(), _at As Integer()
     Private ReadOnly _allCos, _allSin As Float16()
     Private ReadOnly _model As InferenceSession
     Private ReadOnly _allocator As OrtAllocator
@@ -493,8 +641,13 @@ Public Class CardRunner
     Private _turn As Integer
     Private _first As List(Of OrtValue)
 
-    Public Sub New(model As InferenceSession, weights As String)
+    ''' <summary>The model belongs to the runner from now on.</summary>
+    Public Sub New(model As InferenceSession, weights As String, lines_ As Integer)
         _model = model
+        Lines = lines_
+        Dim rows = 2 * Lines
+        ReDim Input(rows * 1024 - 1), Scores(rows * 8194 - 1), _cos(rows * 32 - 1), _sin(rows * 32 - 1), _mask(rows * Room - 1), _hot(rows * Room - 1), _at(Lines - 1)
+        Array.Fill(_at, -2)
         _allCos = Angles(weights, Cosines)
         _allSin = Angles(weights, Sines)
         Dim past = model.InputNames.Where(Function(s) s.StartsWith("past")).OrderBy(Function(s) s).ToList()
@@ -502,15 +655,15 @@ Public Class CardRunner
             _allocator = New OrtAllocator(model, info)
         End Using
         Dim given As New Dictionary(Of String, OrtValue) From {
-            {"inputs_embeds", OrtValue.CreateTensorValueFromMemory(Input, New Long() {2, 1, 1024})},
-            {"cos", OrtValue.CreateTensorValueFromMemory(_cos, New Long() {1, 1, 1, 32})}, {"sin", OrtValue.CreateTensorValueFromMemory(_sin, New Long() {1, 1, 1, 32})},
-            {"hot", OrtValue.CreateTensorValueFromMemory(_hot, New Long() {1, 1, Room, 1})}, {"mask", OrtValue.CreateTensorValueFromMemory(_mask, New Long() {1, 1, 1, Room})}}
-        Dim scores_ = OrtValue.CreateTensorValueFromMemory(Scores, New Long() {2, 1, 8194})
+            {"inputs_embeds", OrtValue.CreateTensorValueFromMemory(Input, New Long() {rows, 1, 1024})},
+            {"cos", OrtValue.CreateTensorValueFromMemory(_cos, New Long() {rows, 1, 1, 32})}, {"sin", OrtValue.CreateTensorValueFromMemory(_sin, New Long() {rows, 1, 1, 32})},
+            {"hot", OrtValue.CreateTensorValueFromMemory(_hot, New Long() {rows, 1, Room, 1})}, {"mask", OrtValue.CreateTensorValueFromMemory(_mask, New Long() {rows, 1, 1, Room})}}
+        Dim scores_ = OrtValue.CreateTensorValueFromMemory(Scores, New Long() {rows, 1, 8194})
         _own.AddRange(given.Values)
         _own.Add(scores_)
         ' the model reads one memory and writes the other, and the next time the other way round
         Dim make = Function() past.Select(Function(p)
-                                              Dim v = OrtValue.CreateAllocatedTensorValue(_allocator, TensorElementType.Float16, New Long() {2, 16, Room, 64})
+                                              Dim v = OrtValue.CreateAllocatedTensorValue(_allocator, TensorElementType.Float16, New Long() {rows, 16, Room, 64})
                                               _own.Add(v)
                                               Return v
                                           End Function).ToList()
@@ -519,7 +672,7 @@ Public Class CardRunner
             _sides.Add((small.Select(Function(k) given(k)).Concat(s.Item1).ToList(), {scores_}.Concat(s.Item2).ToList()))
         Next
         ' new memory holds anything, also "not a number", which would spread: the first step reads zeros instead
-        Dim zeros = OrtValue.CreateTensorValueFromMemory(New Float16(2 * 16 * Room * 64 - 1) {}, New Long() {2, 16, Room, 64})
+        Dim zeros = OrtValue.CreateTensorValueFromMemory(New Float16(rows * 16 * Room * 64 - 1) {}, New Long() {rows, 16, Room, 64})
         _own.Add(zeros)
         _first = small.Select(Function(k) given(k)).Concat(past.Select(Function(p) zeros)).ToList()
         _inNames = small.Concat(past).ToList()
@@ -536,16 +689,26 @@ Public Class CardRunner
         Return r
     End Function
 
-    ''' <summary>Everything before this position must have been given already.</summary>
-    Public Sub Go(at As Integer)
-
-        Array.Copy(_allCos, at * 32, _cos, 0, 32)
-        Array.Copy(_allSin, at * 32, _sin, 0, 32)
-        Dim never = New Float16(&HF0E2US) ' -10000
-        For i = 0 To Room - 1
-            _mask(i) = If(i <= at, New Float16(0US), never)
-            _hot(i) = i = at
+    ''' <summary>Which position of its line a place gets in the next step; everything before it must have been given.</summary>
+    Public Sub Place(line As Integer, at As Integer)
+        Dim before = _at(line), never = New Float16(&HF0E2US) ' -10000
+        For r = 2 * line To 2 * line + 1
+            Array.Copy(_allCos, at * 32, _cos, r * 32, 32)
+            Array.Copy(_allSin, at * 32, _sin, r * 32, 32)
+            If at = before + 1 Then
+                _hot(r * Room + before) = False
+            Else
+                Array.Clear(_hot, r * Room, Room)
+                Array.Fill(_mask, New Float16(0US), r * Room, at + 1)
+                Array.Fill(_mask, never, r * Room + at + 1, Room - at - 1)
+            End If
+            _hot(r * Room + at) = True
+            _mask(r * Room + at) = New Float16(0US)
         Next
+        _at(line) = at
+    End Sub
+
+    Public Sub Go()
         Dim s = _sides(_turn)
         _turn = 1 - _turn
         _model.Run(_run, _inNames, If(_first, s.Ins), _outNames, s.Outs)
@@ -556,5 +719,6 @@ Public Class CardRunner
         For Each d In _own : d.Dispose() : Next
         _allocator.Dispose()
         _run.Dispose()
+        _model.Dispose()
     End Sub
 End Class

@@ -37,6 +37,8 @@ Public Class Asset
     Private Const Voice_ As String = "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/"
     Private Const Tess As String = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/"
 
+    ' the sound part of the Turbo model speaks every language and needs a fifth of the work
+    Private Const Turbo As String = "https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX/resolve/d21799bd0354adb85e348b8a0442a8405110a2cf/onnx/"
     Private Const Actor_ As String = "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/"
     Private Const Nuget As String = "https://api.nuget.org/v3-flatcontainer/"
 
@@ -91,10 +93,10 @@ Public Class Asset
             .Sha256 = "8f1c8a0f89b77bf9cd5dd8f2e034eb2c79dc00fe70d41196b28c257643b00ccb"},
         New Asset With {.Id = "c_speech_encoder_onnx_data", .Title = "Chatterbox", .Folder = "actor", .FileName = "speech_encoder.onnx_data", .Size = 591274880, .Url = Actor_ & "onnx/speech_encoder.onnx_data",
             .Sha256 = "92f8f290fc9720e169bc2412c507209e20b03f6564bc3243739e25c56f7dfb8f"},
-        New Asset With {.Id = "c_conditional_decoder_onnx", .Title = "Chatterbox", .Folder = "actor", .FileName = "conditional_decoder.onnx", .Size = 6350448, .Url = Actor_ & "onnx/conditional_decoder.onnx",
-            .Sha256 = "1656d0d31332bae1854839959a3139300ebb67c178651dfa3f8c5fbfa5351351"},
-        New Asset With {.Id = "c_conditional_decoder_onnx_data", .Title = "Chatterbox", .Folder = "actor", .FileName = "conditional_decoder.onnx_data", .Size = 533970816, .Url = Actor_ & "onnx/conditional_decoder.onnx_data",
-            .Sha256 = "51d58345a272747665ec9d5bb61e01835258a940e321a288582ac4c18cf01b5a"},
+        New Asset With {.Id = "c_turbo_onnx", .Title = "Chatterbox Turbo", .Folder = "turbo", .FileName = "conditional_decoder.onnx", .Size = 1889468, .Url = Turbo & "conditional_decoder.onnx",
+            .Sha256 = "8c43f3a1d0ddb1a86e226a244d7cda5396c67f5c6412789c23900c646e3ffc50"},
+        New Asset With {.Id = "c_turbo_onnx_data", .Title = "Chatterbox Turbo", .Folder = "turbo", .FileName = "conditional_decoder.onnx_data", .Size = 768593792, .Url = Turbo & "conditional_decoder.onnx_data",
+            .Sha256 = "05f162a519f3e9abaf0b7337ae037f4af8b2b30c4455d39b2c61ed3a9b2b5476"},
         New Asset With {.Id = "c_language_model_q4_onnx", .Title = "Chatterbox", .Folder = "actor", .FileName = "language_model_q4.onnx", .Size = 227911, .Url = Actor_ & "onnx/language_model_q4.onnx",
             .Sha256 = "7f8cdca83b2493536cbf3acf421199808a3d68736f55f4eabd20ef8a99da4313"},
         New Asset With {.Id = "c_language_model_q4_onnx_data", .Title = "Chatterbox", .Folder = "actor", .FileName = "language_model_q4.onnx_data", .Size = 353621248, .Url = Actor_ & "onnx/language_model_q4.onnx_data",

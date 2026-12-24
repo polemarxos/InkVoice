@@ -21,6 +21,9 @@ Public Class Ear
         _factory = WhisperFactory.FromPath(Path.Combine(Paths.Tools, "whisper", "ggml-small-q5_1.bin"), New WhisperFactoryOptions With {.UseGpu = gpu})
     End Sub
 
+    ''' <summary>Seconds of work so far.</summary>
+    Public Property Busy As Double
+
     Public Function Hear(samples As Single(), rate As Integer, language As String, ct As CancellationToken) As String
         Dim n = CInt(samples.LongLength * 16000 \ rate), x(Math.Max(17600, n + 4000) - 1) As Single
         For i = 0 To n - 1
@@ -28,14 +31,20 @@ Public Class Ear
             x(i) = samples(Math.Min(a, samples.Length - 1)) * (1 - f) + samples(Math.Min(a + 1, samples.Length - 1)) * f
         Next
         Dim text = ""
-        Using w = _factory.CreateBuilder().WithThreads(Math.Clamp(Environment.ProcessorCount - 1, 1, 8)).WithLanguage(language).WithNoContext().Build()
-            Dim e = w.ProcessAsync(x, ct).GetAsyncEnumerator(ct)
+        ' it takes a moment, and stopping it halfway leaves the engine in a state that can't be cleaned up
+        SyncLock _factory
+            Dim clock = Stopwatch.StartNew()
+            Dim w = _factory.CreateBuilder().WithThreads(Math.Clamp(Environment.ProcessorCount - 1, 1, 8)).WithLanguage(language).WithNoContext().Build()
+            Dim e = w.ProcessAsync(x, CancellationToken.None).GetAsyncEnumerator()
             Try
                 While e.MoveNextAsync().AsTask().GetAwaiter().GetResult() : text &= e.Current.Text & " " : End While
             Finally
                 e.DisposeAsync().AsTask().GetAwaiter().GetResult()
+                w.DisposeAsync().AsTask().GetAwaiter().GetResult()
             End Try
-        End Using
+            Busy += clock.Elapsed.TotalSeconds
+        End SyncLock
+        ct.ThrowIfCancellationRequested()
         Return text.Trim()
     End Function
 
