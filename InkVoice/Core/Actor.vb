@@ -227,30 +227,27 @@ Public Class Actor
             Log.Write("The expressive voice does not run on the graphics card, using the processor", ex)
             _lmGpu = False
             _head = Nothing
-            For Each v In _memory : v.Dispose() : Next
-            _memory.Clear()
-            _cardRoom?.Dispose() : _cardRoom = Nothing
+            _runner?.Dispose() : _runner = Nothing
             _lm?.Dispose() : _lm = Nothing
         End SyncLock
     End Sub
 
     ' ---------- the words, on a graphics card ----------
 
-    Private Const Room As Integer = 1280
-    Private ReadOnly _memory As New List(Of OrtValue)
-    Private _cardRoom As OrtAllocator
+
+    Private _runner As CardRunner
     Private _head As String
 
     ''' <summary>The same model with fixed sizes, which DirectML needs. It uses the big file of the other one.</summary>
-    Private Function CardModel() As String
-        Dim f = Path.Combine(_dir, "language_model_card.onnx")
+    Public Shared Function CardModel(dir As String) As String
+        Dim f = Path.Combine(dir, "language_model_card.onnx")
         Using st = GetType(Actor).Assembly.GetManifestResourceStream("card.onnx")
             If st Is Nothing Then Throw New InvalidDataException("card.onnx is missing from the app")
             If Not File.Exists(f) OrElse New FileInfo(f).Length <> st.Length Then
                 Using o = File.Create(f) : st.CopyTo(o) : End Using
             End If
         End Using
-        Return "language_model_card"
+        Return f
     End Function
 
     ''' <summary>
@@ -259,52 +256,38 @@ Public Class Actor
     ''' </summary>
     Private Function ThinkOnCard(person As String, who As Person, ids As Integer(), how As Manner, seed As Integer, limit As Integer, ct As CancellationToken) As List(Of Long)
         If _lm Is Nothing Then
-            _lm = Open(CardModel(), True)
+            CardModel(_dir)
+            _lm = Open("language_model_card", True)
+            _runner = New CardRunner(_lm)
             _head = Nothing
         End If
-        Dim pastNames = _lm.InputNames.Where(Function(s) s.StartsWith("past")).ToList()
-        If _memory.Count = 0 Then
-            Using info As New OrtMemoryInfo("DML", OrtAllocatorType.DeviceAllocator, 0, OrtMemType.Default)
-                _cardRoom = New OrtAllocator(_lm, info)
-            End Using
-            For Each p In pastNames : _memory.Add(OrtValue.CreateAllocatedTensorValue(_cardRoom, TensorElementType.Float16, New Long() {2, 16, Room, 64})) : Next
-        End If
         Dim rows = Opening(who, ids, how), n = rows.Length \ (2 * Wide), head = who.Cond.Length \ Wide
-        limit = Math.Min(limit, Room - n - 1)
-        Dim x(2 * Wide - 1) As Single, place(1) As Long, filled(1) As Integer, scores(2 * 8194 - 1) As Single
-        Dim inNames = {"inputs_embeds", "position", "filled"}.Concat(pastNames).ToList(), outNames = {"logits"}.Concat(pastNames.Select(Function(s) s.Replace("past_key_values", "present"))).ToList()
+        limit = Math.Min(limit, CardRunner.Room - n - 1)
+        Dim x = _runner.Input, scores = _runner.Scores
         Dim rnd As New Random(seed), res As New List(Of Long), used As New HashSet(Of Integer) From {StartSpeech}
         ' the same person as in the last line: the card still remembers the voice
         Dim from = If(_head = person, head, 0)
         _head = Nothing
-        Using run As New RunOptions, ex = OrtValue.CreateTensorValueFromMemory(x, New Long() {2, 1, Wide}), ep = OrtValue.CreateTensorValueFromMemory(place, New Long() {2, 1}),
-              ef = OrtValue.CreateTensorValueFromMemory(filled, New Long() {2}), es = OrtValue.CreateTensorValueFromMemory(scores, New Long() {2, 1, 8194})
-            Dim ins = {ex, ep, ef}.Concat(_memory).ToList(), outs = {es}.Concat(_memory).ToList()
-            Dim go = Sub(at As Integer)
-                         place(0) = at : place(1) = at : filled(0) = at : filled(1) = at
-                         _lm.Run(run, inNames, ins, outNames, outs)
-                     End Sub
-            For i = from To n - 1
-                ct.ThrowIfCancellationRequested()
-                Array.Copy(rows, i * Wide, x, 0, Wide)
-                Array.Copy(rows, (n + i) * Wide, x, Wide, Wide)
-                go(i)
+        For i = from To n - 1
+            ct.ThrowIfCancellationRequested()
+            Array.Copy(rows, i * Wide, x, 0, Wide)
+            Array.Copy(rows, (n + i) * Wide, x, Wide, Wide)
+            _runner.Go(i)
+        Next
+        For i = 0 To limit - 1
+            ct.ThrowIfCancellationRequested()
+            If scores.Any(Function(v) Not Single.IsFinite(v)) Then Throw New InvalidDataException("unusable numbers")
+            Dim k = Choose(scores, how.Hold, used, rnd)
+            If k = StopSpeech Then Exit For
+            used.Add(k)
+            If k < StartSpeech Then res.Add(k)
+            Array.Clear(x)
+            For b = 0 To 1
+                AddRow(x, b * Wide, RowSpeech + k)
+                AddRow(x, b * Wide, RowSpeechPos + i + 1)
             Next
-            For i = 0 To limit - 1
-                ct.ThrowIfCancellationRequested()
-                If scores.Any(Function(v) Not Single.IsFinite(v)) Then Throw New InvalidDataException("unusable numbers")
-                Dim k = Choose(scores, how.Hold, used, rnd)
-                If k = StopSpeech Then Exit For
-                used.Add(k)
-                If k < StartSpeech Then res.Add(k)
-                Array.Clear(x)
-                For b = 0 To 1
-                    AddRow(x, b * Wide, RowSpeech + k)
-                    AddRow(x, b * Wide, RowSpeechPos + i + 1)
-                Next
-                go(n + i)
-            Next
-        End Using
+            _runner.Go(n + i)
+        Next
         _head = person
         Return res
     End Function
@@ -437,11 +420,53 @@ Public Class Actor
                                    _sound.Dispose()
                                End Sub)
             End If
-            For Each v In _memory : v.Dispose() : Next
-            _memory.Clear()
-            _cardRoom?.Dispose()
+            _runner?.Dispose() : _runner = Nothing
             _enc?.Dispose() : _lm?.Dispose() : _dec?.Dispose() : _cpu.Dispose()
             _enc = Nothing : _lm = Nothing : _dec = Nothing
         End SyncLock
+    End Sub
+End Class
+
+''' <summary>The model with fixed sizes and its memory on the card. Input, Scores: two readings, one position.</summary>
+Public Class CardRunner
+    Implements IDisposable
+
+    ''' <summary>How many positions fit: voice, text and sounds of one line.</summary>
+    Public Const Room As Integer = 1280
+    Public ReadOnly Input(2 * 1024 - 1) As Single
+    Public ReadOnly Scores(2 * 8194 - 1) As Single
+    Private ReadOnly _place(1) As Long, _filled(1) As Integer
+    Private ReadOnly _model As InferenceSession
+    Private ReadOnly _allocator As OrtAllocator
+    Private ReadOnly _own As New List(Of IDisposable)
+    Private ReadOnly _ins, _outs As List(Of OrtValue)
+    Private ReadOnly _inNames, _outNames As List(Of String)
+    Private ReadOnly _run As New RunOptions
+
+    Public Sub New(model As InferenceSession)
+        _model = model
+        Dim past = model.InputNames.Where(Function(s) s.StartsWith("past")).ToList()
+        Using info As New OrtMemoryInfo("DML", OrtAllocatorType.DeviceAllocator, 0, OrtMemType.Default)
+            _allocator = New OrtAllocator(model, info)
+        End Using
+        Dim memory = past.Select(Function(p) OrtValue.CreateAllocatedTensorValue(_allocator, TensorElementType.Float16, New Long() {2, 16, Room, 64})).ToList()
+        _ins = {OrtValue.CreateTensorValueFromMemory(Input, New Long() {2, 1, 1024}), OrtValue.CreateTensorValueFromMemory(_place, New Long() {2, 1}), OrtValue.CreateTensorValueFromMemory(_filled, New Long() {2})}.Concat(memory).ToList()
+        _outs = {OrtValue.CreateTensorValueFromMemory(Scores, New Long() {2, 1, 8194})}.Concat(memory).ToList()
+        _inNames = {"inputs_embeds", "position", "filled"}.Concat(past).ToList()
+        _outNames = {"logits"}.Concat(past.Select(Function(s) s.Replace("past_key_values", "present"))).ToList()
+        _own.AddRange(_ins)
+        _own.Add(_outs(0))
+    End Sub
+
+    Public Sub Go(at As Integer)
+        _place(0) = at : _place(1) = at
+        _filled(0) = at : _filled(1) = at
+        _model.Run(_run, _inNames, _ins, _outNames, _outs)
+    End Sub
+
+    Public Sub Dispose() Implements IDisposable.Dispose
+        For Each d In _own : d.Dispose() : Next
+        _allocator.Dispose()
+        _run.Dispose()
     End Sub
 End Class

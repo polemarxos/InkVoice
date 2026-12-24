@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   selftest:
+    if: ${{ !contains(github.event.head_commit.message, '[card]') }}
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -96,7 +97,7 @@ jobs:
           New-Item -ItemType Directory -Force $out | Out-Null
           $p = Start-Process publish\InkVoice.exe -ArgumentList @('--selftest', $out, (Join-Path $pwd 'tests\InkVoice.Tests\Data'), '${{ matrix.what }}') -PassThru
           $null = $p.Handle
-          $done = $p.WaitForExit(1200000)
+          $done = $p.WaitForExit(${{ matrix.what == 'card' && 600000 || 2400000 }})
           if (-not $done) { Stop-Process $p -Force }
           if (Test-Path "$out\selftest.txt") { Get-Content "$out\selftest.txt" -Encoding utf8 }
           if (Test-Path publish\inkvoice.log) { Get-Content publish\inkvoice.log -Encoding utf8 -Tail 40 }

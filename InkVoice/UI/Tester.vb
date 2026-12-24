@@ -92,12 +92,43 @@ Public Module Tester
         Say(True, "finished")
     End Sub
 
+    ''' <summary>Eight steps of the model for cards, with made-up input: the numbers must be those of the processor.</summary>
+    Private Sub Steps()
+        Dim right As Single()() = {
+            ({-1.39F, 1.38F, -0.88F, -1.11F, -0.34F, -1.11F, -0.72F, -10.85F, -10.83F}),
+            ({-1.07F, 2.35F, 0.03F, -0.55F, 1.34F, -0.66F, 0.07F, -11.06F, -11.02F}),
+            ({0.48F, 0.52F, -0.56F, -2.10F, -0.42F, -1.92F, -1.37F, -11.52F, -11.49F}),
+            ({-0.19F, 0.66F, 0.09F, -1.02F, 0.00F, -1.03F, -0.24F, -9.76F, -9.76F}),
+            ({-1.73F, -0.62F, -0.52F, -1.56F, 0.13F, -1.09F, -0.84F, -6.67F, -6.65F}),
+            ({-1.36F, 0.01F, -0.44F, -1.27F, -0.90F, -1.84F, -1.49F, -8.84F, -8.80F}),
+            ({-0.25F, 1.09F, 1.15F, -0.81F, 0.60F, -1.00F, 0.07F, -6.58F, -6.51F}),
+            ({-0.81F, 0.15F, -0.79F, -1.86F, -1.08F, -1.87F, -1.23F, -8.75F, -8.72F})}
+        Dim clock = Stopwatch.StartNew()
+        Using so As New Microsoft.ML.OnnxRuntime.SessionOptions
+            so.EnableMemoryPattern = False
+            Gpu.Attach(so, Nothing)
+            Using m As New Microsoft.ML.OnnxRuntime.InferenceSession(Actor.CardModel(Path.Combine(Paths.Tools, "actor")), so), r As New CardRunner(m)
+                Say(True, $"model for cards opened in {clock.Elapsed.TotalSeconds:0.0} s")
+                For i = 0 To right.Length - 1
+                    clock.Restart()
+                    For b = 0 To 1
+                        For j = 0 To 1023 : r.Input(b * 1024 + j) = CSng(0.4 * Math.Sin(i * 7.1 + j * (0.37 + i * 0.05) + b * 1.3)) : Next
+                    Next
+                    r.Go(i)
+                    Dim at = i, far = Enumerable.Range(0, 9).Max(Function(q) Math.Abs(r.Scores(Math.Min(q * 1024, 8193)) - right(at)(q)))
+                    Say(far < 0.3, $"step {i}: {clock.Elapsed.TotalSeconds:0.00} s, off by {far:0.000}")
+                Next
+            End Using
+        End Using
+    End Sub
+
     ''' <summary>The expressive voice on DirectML, line by line.</summary>
     Private Sub OnCard()
         Dim missing = Asset.Missing(Asset.ForLive(True).Where(Function(i) i <> "director" AndAlso Not i.StartsWith("llama") AndAlso i <> "whisper-gpu"))
         Say(missing.Count = 0, "files for the card are in place " & String.Join(", ", missing.Select(Function(a) a.Id)))
         SoftCard.Use()
         Say(True, "DirectML accepts the software card")
+        Steps()
         Dim sample As Single()
         Using v As New Voice(Path.Combine(Paths.Tools, "voice"))
             Dim s = v.Speak("Η νύχτα έπεσε γρήγορα πάνω από το χωριό. Κανείς δεν μιλούσε, μα όλοι ήξεραν πως κάτι είχε αλλάξει για πάντα.", "el", "F1", 8, 1.0, 11)
