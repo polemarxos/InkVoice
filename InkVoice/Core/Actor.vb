@@ -164,7 +164,7 @@ Public Class Actor
                 p = ThePump(rows, who.Length \ Wide)
                 found = p.Say(New Line(rows, who.Length \ Wide, person, how.Guide, seed, 25 + text.Length, ct)).GetAwaiter().GetResult()
                 Exit Do
-            Catch ex As ObjectDisposedException When Not _gone AndAlso p IsNot _pump
+            Catch ex As ObjectDisposedException When Not _gone AndAlso (p IsNot _pump OrElse seen <> Level)
                 ' the card got another form of the model: once more from the start
             Catch ex As InvalidDataException When onCard AndAlso p IsNot Nothing
                 Log.Write("The card gave unusable numbers")
@@ -312,7 +312,10 @@ Public Class Actor
             Remember()
             Level += 1
             _think += If(_pump?.Busy, 0)
-            _pump?.Dispose() : _pump = Nothing
+            ' first forgotten, then closed: the lines that were waiting in it start again in the next one
+            Dim old = _pump
+            _pump = Nothing
+            old?.Dispose()
         End SyncLock
     End Sub
 
@@ -344,7 +347,10 @@ Public Class Actor
             Log.Write("The expressive voice does not run on the graphics card, using the processor", ex)
             _onCard = False
             _think += If(_pump?.Busy, 0)
-            _pump?.Dispose() : _pump = Nothing
+            ' first forgotten, then closed: the lines that were waiting in it start again in the next one
+            Dim old = _pump
+            _pump = Nothing
+            old?.Dispose()
         End SyncLock
     End Sub
 
