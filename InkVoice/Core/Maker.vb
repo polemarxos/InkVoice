@@ -141,7 +141,7 @@ Public Class Maker
         For Each c In used
             Dim p As New Part With {.Chapter = c, .Pieces = If(live, script.LivePieces(c, opt.ReadTitles, opt.Voice, book.Cast), script.Pieces(c, opt.ReadTitles)), .Rate = rate_, .Tempo = If(live, opt.Speed, 1.0)}
             If p.Pieces.Count = 0 Then Continue For
-            p.Keys = p.Pieces.Select(Function(x) If(live, Hash("live2", x.Text, lang_, OwnVoices.Print(x.Voice), x.How.Style, x.How.Guide, x.Gain), Hash("v2", x.Text, lang_, opt.Voice, opt.Steps, opt.Speed))).ToList()
+            p.Keys = p.Pieces.Select(Function(x) If(live, Hash("live3", x.Text, lang_, OwnVoices.Print(x.Voice), x.How.Style, x.How.Guide, x.Gain), Hash("v2", x.Text, lang_, opt.Voice, opt.Steps, opt.Speed))).ToList()
             p.File = Path.Combine(_work, "c_" & Hash(String.Join(",", p.Keys.Select(Function(k, i) k & ":" & p.Pieces(i).Pause)), opt.Pauses, opt.Bitrate, If(live, opt.Speed, 0), ext) & "." & ext)
             p.Letters = p.Pieces.Sum(Function(x) CLng(x.Text.Length))
             parts.Add(p)

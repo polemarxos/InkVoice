@@ -166,6 +166,23 @@ Public Class Stage
         End Get
     End Property
 
+    Private ReadOnly _recent As New Queue(Of Double)
+    Private _recentLevel As Integer
+
+    ''' <summary>Bad marks one after the other mean that the card is calculating wrongly, not that the lines are difficult.</summary>
+    Private Sub Doubt(mark As Double, level As Integer)
+        If _ear Is Nothing OrElse _actor.Device Is Nothing Then Return
+        Dim bad = False
+        SyncLock _recent
+            If level < _recentLevel Then Return
+            If level > _recentLevel Then _recent.Clear() : _recentLevel = level
+            _recent.Enqueue(mark)
+            If _recent.Count > 10 Then _recent.Dequeue()
+            bad = _recent.Count >= 6 AndAlso _recent.Average() < 0.7
+        End SyncLock
+        If bad Then _actor.StepDown(level)
+    End Sub
+
     Public Function Play(p As Piece, seed As Integer, ct As CancellationToken) As Single()
         SyncLock _meeting
             If Not _actor.Knows(p.Voice) Then
@@ -179,12 +196,19 @@ Public Class Stage
             If i = 2 AndAlso bestMark >= Fair Then Exit For
             If i > 0 Then again += 1
             ct.ThrowIfCancellationRequested()
+            Dim level = _actor.Level
             Dim s = _actor.Speak(p.Text, _lang, p.Voice, p.How, seed + i * 7919, ct)
             Dim seconds = s.Length / CDbl(Actor.Rate), mark = 0.0
             If s.Length > 0 AndAlso seconds < 3 + p.Text.Length * 0.16 Then
                 If _ear Is Nothing Then Return Louder(s, p.Gain)
                 mark = Ear.Match(wanted, Ear.Sound(_ear.Hear(s, Actor.Rate, _lang, ct), _greek))
                 If Rushed(p, seconds) Then mark -= 0.09
+            End If
+            Doubt(mark, level)
+            If mark < Good AndAlso _actor.Level <> level Then
+                ' the model has changed since: this line starts again
+                bestMark = -1 : again = 0 : i = -1
+                Continue For
             End If
             If mark > bestMark Then bestMark = mark : best = s
             If mark >= Good Then Exit For

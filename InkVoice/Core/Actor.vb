@@ -27,11 +27,6 @@ Public Class Actor
     Private Const SoundStart As Integer = 101, SampleStart As Integer = 103, SampleEnd As Integer = 104
     ''' <summary>The encoder of samples listens to 6.4 seconds at 16 kHz.</summary>
     Private Const SampleSize As Integer = 102400
-    ''' <summary>One round of finding a patch of sound; the patch as a word for the language part; the language part.</summary>
-    Public Shared Function Parts(card As Boolean) As String()
-        ' cards calculate in half precision, which is what they are fast at; the processor in full
-        Return {"sound", "patch", "words"}.Select(Function(n) If(card, "card-", "cpu-") & n).ToArray()
-    End Function
     Private Const SoundFile As String = "vae_decoder_q4c8"
 
     Private ReadOnly _dir As String
@@ -72,10 +67,14 @@ Public Class Actor
         End Get
     End Property
 
+    Private Shared Function IsStep(name As String) As Boolean
+        Return name.StartsWith("cpu-") OrElse name.StartsWith("card-") OrElse name.StartsWith("mixed-")
+    End Function
+
     Private Function Open(name As String, card As Boolean) As InferenceSession
         Dim f = Path.Combine(_dir, name & ".onnx")
         If Not card Then
-            If Not name.StartsWith("cpu-") Then Return New InferenceSession(f, _cpu)
+            If Not IsStep(name) Then Return New InferenceSession(f, _cpu)
             Using so As New SessionOptions
                 so.IntraOpNumThreads = _cpu.IntraOpNumThreads
                 so.LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR
@@ -87,7 +86,7 @@ Public Class Actor
             so.EnableMemoryPattern = False
             so.ExecutionMode = Microsoft.ML.OnnxRuntime.ExecutionMode.ORT_SEQUENTIAL
             so.LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR
-            If name.StartsWith("card-") Then
+            If IsStep(name) Then
                 so.AddFreeDimensionOverrideByName("lines", Lines)
                 so.AddFreeDimensionOverrideByName("take", Stepper.CardTake)
             End If
@@ -160,10 +159,16 @@ Public Class Actor
         SyncLock _people : who = _people(person) : End SyncLock
         Dim rows = Opening(who, text, how.Style), found As List(Of Single()) = Nothing
         Do
-            Dim onCard = _onCard, p = ThePump()
+            Dim onCard = _onCard, p As Pump = Nothing, seen = Level
             Try
+                p = ThePump(rows, who.Length \ Wide)
                 found = p.Say(New Line(rows, who.Length \ Wide, person, how.Guide, seed, 25 + text.Length, ct)).GetAwaiter().GetResult()
                 Exit Do
+            Catch ex As ObjectDisposedException When Not _gone AndAlso p IsNot _pump
+                ' the card got another form of the model: once more from the start
+            Catch ex As InvalidDataException When onCard AndAlso p IsNot Nothing
+                Log.Write("The card gave unusable numbers")
+                StepDown(seen)
             Catch ex As Exception When onCard AndAlso (Fails(ex) OrElse TypeOf ex Is InvalidDataException OrElse TypeOf ex Is ObjectDisposedException)
                 LeaveCard(ex)
             Catch ex As ObjectDisposedException When _gone
@@ -178,15 +183,145 @@ Public Class Actor
         Return TypeOf ex Is OnnxRuntimeException OrElse TypeOf ex Is EntryPointNotFoundException OrElse TypeOf ex Is DllNotFoundException OrElse TypeOf ex Is SEHException
     End Function
 
-    Private Function ThePump() As Pump
+    ''' <summary>The forms of the model, fastest first. Not every card is exact enough for the first ones.</summary>
+    Private Shared ReadOnly SoundForms As String() = {"card", "cpu"}, WordForms As String() = {"card", "mixed", "cpu"}
+    Private _soundForm, _wordForm As Integer
+
+    ''' <summary>Changes whenever the card gets another form of the model.</summary>
+    Public Property Level As Integer
+
+    Private Function Build(onCard As Boolean) As Stepper
+        Dim names = If(onCard, {SoundForms(_soundForm) & "-sound", SoundForms(_soundForm) & "-patch", WordForms(_wordForm) & "-words"}, {"cpu-sound", "cpu-patch", "cpu-words"}), open_ As New List(Of InferenceSession)
+        Try
+            For Each n In names
+                StepModel(_dir, n)
+                open_.Add(Open(n, onCard))
+            Next
+            Return New Stepper(open_.ToArray(), If(onCard, Lines, 1), If(onCard, Stepper.CardTake, 0), onCard)
+        Catch
+            For Each s In open_ : s.Dispose() : Next
+            Throw
+        End Try
+    End Function
+
+    ''' <summary>What the model makes of a line: its state after the text, the first patch, and its state two patches later.</summary>
+    Private Shared Function Walk(s As Stepper, rows As Single(), sample As Integer, ref As (Lm As Single(), Residual As Single(), Patch As Single(), Late As Single())) As (Lm As Single(), Residual As Single(), Patch As Single(), Late As Single())
+        Dim all = Enumerable.Range(0, s.Lines).Select(Function(k) New Line(rows, sample, "", 2, 1, 100, CancellationToken.None)).ToArray(), res As (Lm As Single(), Residual As Single(), Patch As Single(), Late As Single()) = Nothing
+        Do While all(0).At < all(0).Length
+            s.Begin(all)
+            s.Go()
+            For Each l In all : l.At = Math.Min(l.Length, l.At + s.Take) : Next
+        Loop
+        res.Lm = s.State(False) : res.Residual = s.State(True)
+        ' the sound is judged on its own, with the right state
+        If ref.Lm IsNot Nothing Then s.SetState(ref.Lm, ref.Residual)
+        For i = 0 To 1
+            s.Begin(all)
+            s.Go()
+            If i = 0 Then res.Patch = s.Patches.ToArray()
+            For k = 0 To all.Length - 1
+                Dim from = If(ref.Patch Is Nothing OrElse i > 0, s.Patches.Skip(k * PatchSize), ref.Patch)
+                all(k).Found.Add(from.Take(PatchSize).ToArray())
+                all(k).At += 1
+            Next
+        Next
+        res.Late = s.State(False)
+        Return res
+    End Function
+
+    ''' <summary>How far the worst of the lines is from the right numbers, as a part of their size.</summary>
+    Private Shared Function Far(got As Single(), right As Single()) As Double
+        Dim size = Math.Sqrt(right.Sum(Function(v) CDbl(v) * v)), worst = 0.0
+        For k = 0 To got.Length \ right.Length - 1
+            Dim sum = 0.0
+            For i = 0 To right.Length - 1
+                Dim d = CDbl(got(k * right.Length + i)) - right(i)
+                sum += d * d
+            Next
+            If Not Double.IsFinite(sum) Then Return 999
+            worst = Math.Max(worst, Math.Sqrt(sum) / size)
+        Next
+        Return worst
+    End Function
+
+    Private ReadOnly Property CheckFile As String
+        Get
+            Return Path.Combine(_dir, "card-check.txt")
+        End Get
+    End Property
+    Private ReadOnly Property CheckKey As String
+        Get
+            Return $"1|{_gpu.Name}|{Lines}|"
+        End Get
+    End Property
+
+    ''' <summary>The fastest form of the model that gives the right numbers on this card. Found once, with a real line, against the processor.</summary>
+    Private Function Checked(rows As Single(), sample As Integer) As Stepper
+        If File.Exists(CheckFile) Then
+            Dim t = File.ReadAllText(CheckFile)
+            If t.StartsWith(CheckKey) AndAlso t.Length = CheckKey.Length + 2 Then
+                _soundForm = Math.Clamp(AscW(t(t.Length - 2)) - 48, 0, SoundForms.Length - 1)
+                _wordForm = Math.Clamp(AscW(t(t.Length - 1)) - 48, 0, WordForms.Length - 1)
+                Return Build(True)
+            End If
+        End If
+        Dim right As (Lm As Single(), Residual As Single(), Patch As Single(), Late As Single())
+        Using s = Build(False) : right = Walk(s, rows, sample, Nothing) : End Using
+        Do
+            Dim s = Build(True), good = False
+            Try
+                Dim got = Walk(s, rows, sample, right)
+                Dim words = Math.Max(Far(got.Lm, right.Lm), Far(got.Residual, right.Residual)), late = Far(got.Late, right.Late), sound = Far(got.Patch, right.Patch)
+                Log.Write($"Check of the card: sound '{SoundForms(_soundForm)}' off by {sound:0.0000}; words '{WordForms(_wordForm)}' off by {words:0.0000}, later {late:0.0000}; {s.Pace}")
+                Dim soundGood = sound < 0.03, wordsGood = words < 0.03 AndAlso (late < 0.1 OrElse Not soundGood)
+                If soundGood AndAlso wordsGood Then
+                    good = True
+                    Remember()
+                    Return s
+                End If
+                If (Not soundGood AndAlso _soundForm = SoundForms.Length - 1) OrElse (Not wordsGood AndAlso _wordForm = WordForms.Length - 1) Then Throw New InvalidDataException("the card gives wrong numbers in every form")
+                If Not soundGood Then _soundForm += 1
+                If Not wordsGood Then _wordForm += 1
+            Finally
+                If Not good Then s.Dispose()
+            End Try
+        Loop
+    End Function
+
+    Private Sub Remember()
+        Try
+            File.WriteAllText(CheckFile, CheckKey & _soundForm & _wordForm)
+        Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is UnauthorizedAccessException
+            Log.Write("The result of the check was not saved", ex)
+        End Try
+    End Sub
+
+    ''' <summary>The lines can't be understood: the card gets a more exact form of the model, or the processor takes over.</summary>
+    ''' <param name="seen">The level at which the bad lines were made.</param>
+    Public Sub StepDown(seen As Integer)
+        SyncLock _gate
+            If _gone OrElse Not _onCard OrElse Level <> seen Then Return
+            If _soundForm = SoundForms.Length - 1 AndAlso _wordForm = WordForms.Length - 1 Then
+                LeaveCard(New InvalidDataException("the lines could not be understood"))
+                Level += 1
+                Return
+            End If
+            _wordForm = Math.Min(_wordForm + 1, WordForms.Length - 1)
+            If _wordForm = WordForms.Length - 1 Then _soundForm = SoundForms.Length - 1
+            Log.Write($"Too many lines can't be understood; the card goes on with sound '{SoundForms(_soundForm)}' and words '{WordForms(_wordForm)}'")
+            Remember()
+            Level += 1
+            _think += If(_pump?.Busy, 0)
+            _pump?.Dispose() : _pump = Nothing
+        End SyncLock
+    End Sub
+
+    Private Function ThePump(rows As Single(), sample As Integer) As Pump
         SyncLock _gate
             If _gone Then Throw New OperationCanceledException()
             If _pump IsNot Nothing Then Return _pump
             Dim clock = Stopwatch.StartNew()
-            _pump = New Pump(New Stepper(Parts(_onCard).Select(Function(p)
-                                                                    StepModel(_dir, p)
-                                                                    Return Open(p, _onCard)
-                                                                End Function).ToArray(), If(_onCard, Lines, 1), If(_onCard, Stepper.CardTake, 0), _onCard))
+            _pump = New Pump(If(_onCard, Checked(rows, sample), Build(False)))
             _shown?.Dispose()
             _shown = InUse.Add("VoxCPM2", _onCard)
             Log.Write($"The expressive voice opened in {clock.Elapsed.TotalSeconds:0} s on {If(_onCard, _gpu.Name, "the processor")}, {If(_onCard, Lines, 1)} lines at a time")
@@ -528,7 +663,8 @@ Public Class Stepper
             Next
         Next
         _past = _model.InputNames.Where(Function(s) s.StartsWith("past")).ToList()
-        Dim half = _model.InputMetadata(_past(0)).ElementDataType = TensorElementType.Float16
+        _half = _model.InputMetadata(_past(0)).ElementDataType = TensorElementType.Float16
+        Dim half = _half
         Using info As New OrtMemoryInfo(If(onCard AndAlso Not Gpu.OnProcessor, "DML", "Cpu"), OrtAllocatorType.DeviceAllocator, 0, OrtMemType.Default)
             _allocator = New OrtAllocator(_model, info)
         End Using
@@ -558,7 +694,7 @@ Public Class Stepper
         _zeros = _past.Select(Function(p) zeros).ToList()
         _outNames = {"lm_next", "residual_next", "stop"}.Concat(_past.Select(Function(s) "present" & s.Substring(4))).ToList()
     End Sub
-    Private ReadOnly _free As Boolean
+    Private ReadOnly _free, _half As Boolean
 
     ''' <summary>Puts the next part of every line in place; an empty place runs along at the far end, where it spoils nothing.</summary>
     Friend Sub Begin(places As Actor.Line())
@@ -601,6 +737,22 @@ Public Class Stepper
         Next
     End Sub
 
+    ''' <summary>What the language part knows after the last step.</summary>
+    Friend Function State(residual As Boolean) As Single()
+        Return If(residual, _residual, _lm).ToArray()
+    End Function
+
+    ''' <summary>The same state for every line.</summary>
+    Friend Sub SetState(lm As Single(), residual As Single())
+        For k = 0 To Lines - 1
+            Array.Copy(lm, 0, _lm, k * Wide, Wide)
+            Array.Copy(residual, 0, _residual, k * Wide, Wide)
+        Next
+    End Sub
+
+    ''' <summary>For tests: spoils the numbers of the first forms of the model, like a card that is not exact.</summary>
+    Public Shared Property Spoil As Double
+
     Public Sub Go()
         Dim clock = Stopwatch.StartNew()
         If _speaking Then
@@ -626,6 +778,9 @@ Public Class Stepper
         If _wordSteps = 10 AndAlso Not _warm Then _warm = True : _soundTime = 0 : _wordTime = 0 : _soundSteps = 0 : _wordSteps = 0
         Array.Copy(_lmNext, _lm, _lm.Length)
         Array.Copy(_residualNext, _residual, _residual.Length)
+        If Spoil > 0 AndAlso _half Then
+            For i = 0 To _lm.Length - 1 : _lm(i) += CSng(Spoil * Math.Sin(i * 1.7)) : Next
+        End If
     End Sub
 
     Private _soundTime, _wordTime As Double, _soundSteps, _wordSteps As Integer, _warm As Boolean

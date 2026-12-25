@@ -1,5 +1,6 @@
 # Makes the fast form of VoxCPM2 for a graphics card, out of danyalmalik/VoxCPM2-ONNX-WebGPU:
 #   python card-model.py <folder with the .onnx files> <folder for the three files> half   (card-*, for graphics cards)
+#   python card-model.py <folder with the .onnx files> <folder for the three files> mixed  (mixed-words, for cards that are not exact enough)
 #   python card-model.py <folder with the .onnx files> <folder for the three files> full   (cpu-*, for the processor)
 # Both work on several lines at once. card-sound finds the next patch of sound (local diffusion, 6 rounds),
 # card-patch turns it into a word for the language part, and card-words reads that word or up to
@@ -8,7 +9,7 @@
 import sys,math,mmap,hashlib,numpy as np,onnx,onnxruntime as ort
 from onnx import helper as h,TensorProto as T,numpy_helper as nh
 SRC,OUT=sys.argv[1].rstrip('/')+'/',sys.argv[2]; ROOM,STEPS=512,int(sys.argv[4]) if len(sys.argv)>4 else 7; F=T.FLOAT
-HALF=len(sys.argv)>3 and sys.argv[3]=='half'; W=T.FLOAT16 if HALF else F
+HALF=len(sys.argv)>3 and sys.argv[3] in('half','mixed'); MIXED=len(sys.argv)>3 and sys.argv[3]=='mixed'; W=T.FLOAT16 if HALF else F
 ini,nodes={},[]; cnt=[0]
 def nm(p): cnt[0]+=1; return f"{p}_{cnt[0]}"
 def N(op,ins,**a): o=nm(op); nodes.append(h.make_node(op,ins,[o],o,**a)); return o
@@ -38,7 +39,11 @@ class Src:
         ini[o]=x; return o
     def lin(s,x,node,bias=None):
         o=nm('q'); a={k.name:k.i for k in node.attribute if k.name in('K','N','bits','block_size')}
-        nodes.append(h.make_node('MatMulNBits',[x,s.w(node.input[1]),s.w(node.input[2])],[o],o,domain='com.microsoft',**a)); return N('Add',[o,s.w(bias)]) if bias else o
+        # mixed: the products that meet very large numbers next to very small ones are calculated in full precision
+        k=[n.name for n in s.q].index(node.name)//7; full=MIXED and (s.f[:4] in('brid','resi') or 'down_proj' in node.name or k<3 or k>25)
+        nodes.append(h.make_node('MatMulNBits',[high(x),s.raw(node.input[1]),s.raw(node.input[2])] if full else [x,s.w(node.input[1]),s.w(node.input[2])],[o],o,domain='com.microsoft',**a))
+        if full: o=N('Cast',[o],to=W)
+        return N('Add',[o,s.w(bias)]) if bias else o
     def named(s,part): r=[n for n in s.q if part in n.name]; assert len(r)==1,(part,[n.name for n in r]); return r[0]
 def norm(x,w):
     # the squares do not fit in half precision
@@ -75,7 +80,7 @@ dit,fe,lm,br,rl=[Src(x) for x in('dit_step_q4','feat_encoder_q4','base_lm_q4','b
 small=lambda n:tuple(C(a[None,None]) for a in angles(n))
 vi=h.make_tensor_value_info; n='lines'
 def save(name,I,O):
-    m=h.make_model(h.make_graph(nodes,'card',I,O,list(ini.values())),opset_imports=[h.make_opsetid('',21),h.make_opsetid('com.microsoft',1)],ir_version=10); onnx.save(m,OUT.rstrip('/')+'/'+(name if HALF else name.replace('card','cpu'))); print(name,len(nodes)); nodes.clear(); ini.clear(); casts.clear()
+    m=h.make_model(h.make_graph(nodes,'card',I,O,list(ini.values())),opset_imports=[h.make_opsetid('',21),h.make_opsetid('com.microsoft',1)],ir_version=10); onnx.save(m,OUT.rstrip('/')+'/'+(name.replace('card','mixed') if MIXED else name if HALF else name.replace('card','cpu'))); print(name,len(nodes)); nodes.clear(); ini.clear(); casts.clear()
 # ---- the sound patch
 P='m.feat_decoder.estimator.'; D=[n for n in dit.q if '/decoder/' in n.name or 'layers' in n.name]; ot=[n.name for n in dit.q if n not in D]; print(ot,len(D))
 s=np.linspace(1,0,STEPS+1,dtype='f4'); ts=s+(np.cos(np.pi*s/2)-1+s)

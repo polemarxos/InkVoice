@@ -38,6 +38,7 @@
     <EmbeddedResource Include="card-sound.onnx" LogicalName="card-sound.onnx" />
     <EmbeddedResource Include="card-patch.onnx" LogicalName="card-patch.onnx" />
     <EmbeddedResource Include="card-words.onnx" LogicalName="card-words.onnx" />
+    <EmbeddedResource Include="mixed-words.onnx" LogicalName="mixed-words.onnx" />
     <EmbeddedResource Include="cpu-sound.onnx" LogicalName="cpu-sound.onnx" />
     <EmbeddedResource Include="cpu-patch.onnx" LogicalName="cpu-patch.onnx" />
     <EmbeddedResource Include="cpu-words.onnx" LogicalName="cpu-words.onnx" />
