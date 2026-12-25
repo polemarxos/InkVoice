@@ -28,6 +28,8 @@ Public Class MainForm
     Private ReadOnly _all As Btn, _listen As Btn, _roles As Btn
     Private _direction As DirectionDialog
     Private _hint As String = ""
+    Private _listening As Listening
+    Private ReadOnly _watch As New System.Windows.Forms.Timer With {.Interval = 60}
     Private _card As GpuInfo
     Private ReadOnly _textFrame As New Panel
     Private ReadOnly _text As New TextBox
@@ -42,7 +44,7 @@ Public Class MainForm
 
     Private ReadOnly _start, _pause, _stop As Btn
     Private ReadOnly _status, _detail As Label
-    Private ReadOnly _bar As New Panel
+    Private ReadOnly _bar As New ThinBar
     Private _fraction As Double
 
     Private ReadOnly _meter As New Meter
@@ -206,11 +208,15 @@ Public Class MainForm
         _foot.Controls.Add(_meter)
         _status = New Label With {.AutoSize = False, .AutoEllipsis = True, .UseMnemonic = False, .Font = Theme.F(10, True)}
         _detail = New Label With {.AutoSize = False, .AutoEllipsis = True, .UseMnemonic = False, .Font = Theme.F(9), .ForeColor = Theme.Dim_}
+        AddHandler _watch.Tick, Sub()
+                                    If _listening Is Nothing Then Return
+                                    Dim n = _listening.Now()
+                                    ' the text only when it changes, the bar all the time
+                                    If n.Text <> _hint Then Hint(n.Text) : Return
+                                    If Not _work.Running Then _bar.Share = n.Share
+                                    _direction?.Hint(n.Text, n.Share)
+                                End Sub
         _foot.Controls.Add(_status) : _foot.Controls.Add(_detail) : _foot.Controls.Add(_bar)
-        AddHandler _bar.Paint, Sub(s, e)
-                                   Theme.Fill(e.Graphics, _bar.ClientRectangle, _bar.Height \ 2, Theme.Hover)
-                                   Theme.Fill(e.Graphics, New Rectangle(0, 0, CInt(_bar.Width * Math.Clamp(_fraction, 0, 1)), _bar.Height), _bar.Height \ 2, Theme.Accent)
-                               End Sub
 
         AddHandler _work.Changed, AddressOf WorkChanged
         AddHandler _work.Finished, AddressOf WorkFinished
@@ -529,8 +535,9 @@ Public Class MainForm
             Dim seconds = _work.Startable().Where(Function(x) x.Book IsNot Nothing).Sum(Function(x) Estimate.Audio(x.Book.Letters(), _work.OptionsOf(x)))
             _detail.Text = If(_hint <> "", _hint, If(seconds > 0, Lang.T("Συνολικός ήχος: περίπου ", "Audio in total: about ") & Fmt.Time(seconds), ""))
         End If
-        _bar.Visible = run
-        _bar.Invalidate()
+        If Not run AndAlso _listening IsNot Nothing Then _fraction = _listening.Now().Share
+        _bar.Visible = run OrElse _listening IsNot Nothing
+        _bar.Share = _fraction
     End Sub
 
     Private Sub WorkChanged(j As Job)
@@ -787,6 +794,8 @@ Public Class MainForm
         _playTurn += 1
         _playStop.Cancel()
         _playStop = New CancellationTokenSource
+        _watch.Stop()
+        _listening = Nothing
         If _hint <> "" Then Hint("")
         _player?.Stop()
         _player?.Dispose()
@@ -799,7 +808,7 @@ Public Class MainForm
     Private Sub Hint(text As String)
         _hint = text
         ShowState()
-        _direction?.Hint(text)
+        _direction?.Hint(text, If(_listening Is Nothing, Double.NaN, _listening.Now().Share))
     End Sub
 
     ''' <summary>The sound of the live voice at the speed that was chosen, as the audiobook will have it.</summary>
@@ -826,7 +835,6 @@ Public Class MainForm
         End If
         If Not If(live, HaveLive(), HaveVoice()) Then Return
         If live Then
-            Hint(Lang.T("Η ζωντανή φωνή ετοιμάζεται· την πρώτη φορά αργεί ένα δυο λεπτά.", "The live voice is getting ready; the first time takes a minute or two."))
             If cast Is Nothing Then cast = If(_job?.Book?.Cast, New List(Of CastMember))
             If scene Is Nothing Then
                 scene = New Chapter With {.Text = text.Replace(vbCrLf, vbLf), .Acts = If(b Is _listen, _chapter?.Acts, Nothing)}
@@ -839,28 +847,36 @@ Public Class MainForm
         Dim scanned = If(_job?.Book?.OcrPages, 0) > 0
         _playing = b
         b.IconName = "stop" : b.Invalidate()
+        Dim mind = New Listening(live)
+        _listening = mind
+        Hint(mind.Now().Text)
+        _watch.Start()
         Try
             If live Then
                 ' all lines are prepared together, and the first is heard as soon as it is ready
                 Dim lines = Await Task.Run(Function()
-                                               Dim s = _work.Preview(language, book), res As New List(Of Task(Of Byte())), letters = 0
+                                               Dim s = _work.Preview(language, book), chosen As New List(Of Piece), letters = 0
+                                               s.Told = AddressOf mind.Prepare
                                                For Each piece In New Script(language, book, say, scanned).LivePieces(scene, False, If(narrator, o.Voice), cast)
-                                                   Dim p = piece
-                                                   res.Add(Task.Factory.StartNew(Function() Paced(s.Play(p, 7, ct).Concat(New Single(CInt(p.Pause * o.Pauses * Actor.Rate) - 1) {}).ToArray(), o.Speed, ct), ct, TaskCreationOptions.LongRunning, TaskScheduler.Default))
-                                                   letters += p.Text.Length
-                                                   If letters > 450 OrElse res.Count >= s.Together Then Exit For
+                                                   chosen.Add(piece)
+                                                   letters += piece.Text.Length
+                                                   If letters > 450 OrElse chosen.Count >= s.Together Then Exit For
                                                Next
-                                               Return res
+                                               mind.Lines(chosen.Count)
+                                               Return chosen.Select(Function(p, i) Task.Factory.StartNew(
+                                                   Function() Paced(s.Play(p, 7, ct, Sub(n, f) mind.Line(i, n, f)).Concat(New Single(CInt(p.Pause * o.Pauses * Actor.Rate) - 1) {}).ToArray(), o.Speed, ct), ct, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToList()
                                            End Function)
-                For Each l In lines
-                    Dim part = Await l
+                For i = 0 To lines.Count - 1
+                    mind.Waiting(i)
+                    Dim part = Await lines(i)
                     If turn <> _playTurn OrElse IsDisposed Then Return
-                    Hint("")
                     _player?.Dispose()
                     _player = New SoundPlayer(New MemoryStream(part))
                     _player.Play()
                     Played += 1
-                    Await Task.Delay(TimeSpan.FromSeconds((part.Length - 44) / (2.0 * BitConverter.ToInt32(part, 24)) + 0.05), ct)
+                    Dim lasts = (part.Length - 44) / (2.0 * BitConverter.ToInt32(part, 24))
+                    mind.Playing(i, lasts)
+                    Await Task.Delay(TimeSpan.FromSeconds(lasts + 0.05), ct)
                     If turn <> _playTurn OrElse IsDisposed Then Return
                 Next
                 StopSound()
@@ -879,7 +895,9 @@ Public Class MainForm
             If turn <> _playTurn OrElse wave Is Nothing OrElse IsDisposed Then Return
             _player = New SoundPlayer(New MemoryStream(wave))
             _player.Play()
-            Await Task.Delay(TimeSpan.FromSeconds((wave.Length - 44) / (2.0 * BitConverter.ToInt32(wave, 24)) + 0.3))
+            Dim whole = (wave.Length - 44) / (2.0 * BitConverter.ToInt32(wave, 24))
+            mind.Playing(0, whole)
+            Await Task.Delay(TimeSpan.FromSeconds(whole + 0.3))
             If turn = _playTurn AndAlso Not IsDisposed Then StopSound()
         Catch ex As OperationCanceledException
         Catch ex As Exception
@@ -1060,6 +1078,11 @@ Public Class MainForm
     ' ---------- for the self-test ----------
 
     Friend Property Played As Integer
+    ''' <summary>For the pictures: the bar as it looks while a line is made.</summary>
+    Friend Sub TestBar(l As Listening)
+        _listening = l
+        Hint(If(l Is Nothing, "", l.Now().Text))
+    End Sub
     Friend Sub TestListen()
         ListenHere()
     End Sub

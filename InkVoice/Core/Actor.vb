@@ -154,15 +154,15 @@ Public Class Actor
     End Function
 
     ''' <summary>May be called for several lines at the same time: a card works on all of them together.</summary>
-    Public Function Speak(text As String, language As String, person As String, how As Manner, seed As Integer, ct As CancellationToken) As Single()
+    Public Function Speak(text As String, language As String, person As String, how As Manner, seed As Integer, ct As CancellationToken, Optional moved As Action(Of Double) = Nothing) As Single()
         Dim who As Single()
         SyncLock _people : who = _people(person) : End SyncLock
         Dim rows = Opening(who, text, how.Style), found As List(Of Single()) = Nothing
         Do
             Dim onCard = _onCard, p As Pump = Nothing, seen = Level
             Try
-                p = ThePump(rows, who.Length \ Wide)
-                found = p.Say(New Line(rows, who.Length \ Wide, person, how.Guide, seed, 25 + text.Length, ct)).GetAwaiter().GetResult()
+                p = ThePump(who)
+                found = p.Say(New Line(rows, who.Length \ Wide, person, how.Guide, seed, 25 + text.Length, ct) With {.Moved = moved, .Expected = 4 + text.Length / 2.4}).GetAwaiter().GetResult()
                 Exit Do
             Catch ex As ObjectDisposedException When Not _gone AndAlso (p IsNot _pump OrElse seen <> Level)
                 ' the card got another form of the model: once more from the start
@@ -204,44 +204,95 @@ Public Class Actor
         End Try
     End Function
 
-    ''' <summary>What the model makes of a line: its state after the text, the first patch, and its state two patches later.</summary>
-    Private Shared Function Walk(s As Stepper, rows As Single(), sample As Integer, ref As (Lm As Single(), Residual As Single(), Patch As Single(), Late As Single())) As (Lm As Single(), Residual As Single(), Patch As Single(), Late As Single())
-        Dim all = Enumerable.Range(0, s.Lines).Select(Function(k) New Line(rows, sample, "", 2, 1, 100, CancellationToken.None)).ToArray(), res As (Lm As Single(), Residual As Single(), Patch As Single(), Late As Single()) = Nothing
-        Do While all(0).At < all(0).Length
-            s.Begin(all)
-            s.Go()
-            For Each l In all : l.At = Math.Min(l.Length, l.At + s.Take) : Next
-        Loop
-        res.Lm = s.State(False) : res.Residual = s.State(True)
-        ' the sound is judged on its own, with the right state
-        If ref.Lm IsNot Nothing Then s.SetState(ref.Lm, ref.Residual)
-        For i = 0 To 1
-            s.Begin(all)
-            s.Go()
-            If i = 0 Then res.Patch = s.Patches.ToArray()
-            For k = 0 To all.Length - 1
-                Dim from = If(ref.Patch Is Nothing OrElse i > 0, s.Patches.Skip(k * PatchSize), ref.Patch)
-                all(k).Found.Add(from.Take(PatchSize).ToArray())
-                all(k).At += 1
-            Next
-        Next
-        res.Late = s.State(False)
-        Return res
-    End Function
+    ''' <summary>
+    ''' A short scene, and what the processor makes of it. The card then plays the same scene the way a book needs it: different lines
+    ''' at the same time, empty places, and a line that takes over the place of another. After every step both go on from the right
+    ''' numbers, so each part is judged on its own; only what the language part remembers stays the card's own.
+    ''' </summary>
+    Private Class Rehearsal
+        Public Rows As New List(Of Single()), Sample As Integer
+        ''' <summary>How many patches every line speaks.</summary>
+        Public ReadOnly Counts As Integer() = {5, 12, 12, 8}
+        Public ReadOnly Patch, Lm, Residual As New List(Of List(Of Single()))
+        Public ReadOnly SoundOff, WordsOff As New List(Of (Off As Double, Where As String))
 
-    ''' <summary>How far the worst of the lines is from the right numbers, as a part of their size.</summary>
+        ''' <param name="right">Nothing: the numbers of this run are the right ones.</param>
+        Public Sub Play(s As Stepper, slots As List(Of Integer)(), right As Boolean, told As Action(Of Double))
+            Dim places(s.Lines - 1) As Line, which(s.Lines - 1), at(s.Lines - 1) As Integer, total = slots.Sum(Function(q) If(q Is Nothing, 0, q.Count)), done = 0
+            For k = 0 To at.Length - 1 : at(k) = -1 : Next
+            s.Between = Sub()
+                            For k = 0 To s.Lines - 1
+                                Dim l = places(k)
+                                If l Is Nothing OrElse l.At < l.Length Then Continue For
+                                Dim mine = s.Patches.AsSpan(k * PatchSize, PatchSize), i = which(k), n = l.Found.Count
+                                If right Then
+                                    Patch(i).Add(mine.ToArray())
+                                Else
+                                    SoundOff.Add((Far(mine.ToArray(), Patch(i)(n)), $"place {k} line {i} patch {n}"))
+                                    Patch(i)(n).CopyTo(mine)
+                                End If
+                            Next
+                        End Sub
+            Try
+                Do
+                    For k = 0 To s.Lines - 1
+                        If places(k) IsNot Nothing OrElse slots(k) Is Nothing OrElse at(k) + 1 >= slots(k).Count Then Continue For
+                        at(k) += 1
+                        which(k) = slots(k)(at(k))
+                        places(k) = New Line(Rows(which(k)), Sample, "", 2, 31 + which(k), 100, CancellationToken.None) With {.At = If(at(k) > 0, Sample + 1, 0)}
+                    Next
+                    If places.All(Function(l) l Is Nothing) Then Exit Do
+                    s.Begin(places)
+                    s.Go()
+                    Dim lm_ = s.State(False), res = s.State(True)
+                    For k = 0 To s.Lines - 1
+                        Dim l = places(k), i = which(k)
+                        If l Is Nothing Then Continue For
+                        If l.At < l.Length Then
+                            l.At = Math.Min(l.Length, l.At + s.Take)
+                            If l.At < l.Length Then Continue For
+                        Else
+                            l.Found.Add(Patch(i)(l.Found.Count))
+                            l.At += 1
+                        End If
+                        Dim n = l.Found.Count, a = lm_.AsSpan(k * Wide, Wide).ToArray(), b = res.AsSpan(k * Wide, Wide).ToArray()
+                        If right Then
+                            Lm(i).Add(a) : Residual(i).Add(b)
+                        Else
+                            WordsOff.Add((Math.Max(Far(a, Lm(i)(n)), Far(b, Residual(i)(n))), $"place {k} line {i} patch {n}"))
+                            s.SetState(k, Lm(i)(n), Residual(i)(n))
+                        End If
+                        If n >= Counts(i) Then places(k) = Nothing : done += 1
+                    Next
+                    told?.Invoke((done + places.Where(Function(l) l IsNot Nothing).Sum(Function(l) l.At / CDbl(l.Length + 12))) / total)
+                Loop
+            Finally
+                s.Between = Nothing
+            End Try
+        End Sub
+
+        Public Shared Function Middle(v As List(Of (Off As Double, Where As String))) As Double
+            Return v.Select(Function(x) x.Off).OrderBy(Function(x) x).ElementAt(v.Count \ 2)
+        End Function
+        Public Shared Function Report(v As List(Of (Off As Double, Where As String))) As String
+            Dim w = v.MaxBy(Function(x) x.Off)
+            Return $"usually {Middle(v):0.0000}, at most {w.Off:0.0000} ({w.Where})"
+        End Function
+        ''' <summary>One jump is no harm (the model rounds inside), many are.</summary>
+        Public Shared Function Fine(v As List(Of (Off As Double, Where As String))) As Boolean
+            Return Middle(v) < 0.05 AndAlso v.Where(Function(x) Not x.Off < 0.2).Count() <= v.Count \ 20
+        End Function
+    End Class
+
+    ''' <summary>How far some numbers are from the right ones, as a part of their size.</summary>
     Private Shared Function Far(got As Single(), right As Single()) As Double
-        Dim size = Math.Sqrt(right.Sum(Function(v) CDbl(v) * v)), worst = 0.0
-        For k = 0 To got.Length \ right.Length - 1
-            Dim sum = 0.0
-            For i = 0 To right.Length - 1
-                Dim d = CDbl(got(k * right.Length + i)) - right(i)
-                sum += d * d
-            Next
-            If Not Double.IsFinite(sum) Then Return 999
-            worst = Math.Max(worst, Math.Sqrt(sum) / size)
+        Dim sum = 0.0, size = 0.0
+        For i = 0 To right.Length - 1
+            Dim d = CDbl(got(i)) - right(i)
+            sum += d * d
+            size += CDbl(right(i)) * right(i)
         Next
-        Return worst
+        Return If(Double.IsFinite(sum), Math.Sqrt(sum / size), 999)
     End Function
 
     Private ReadOnly Property CheckFile As String
@@ -251,29 +302,49 @@ Public Class Actor
     End Property
     Private ReadOnly Property CheckKey As String
         Get
-            Return $"1|{_gpu.Name}|{Lines}|"
+            Return $"2|{_gpu.Name}|{Lines}|"
         End Get
     End Property
 
-    ''' <summary>The fastest form of the model that gives the right numbers on this card. Found once, with a real line, against the processor.</summary>
-    Private Function Checked(rows As Single(), sample As Integer) As Stepper
+    ''' <summary>What is being prepared (0 opening, 1 checking the card) and how much of it is done.</summary>
+    Public Property Told As Action(Of Integer, Double)
+
+    ''' <summary>The fastest form of the model that gives the right numbers on this card. Found once, with a short scene, against the processor.</summary>
+    Private Function Checked(who As Single()) As Stepper
         If File.Exists(CheckFile) Then
-            Dim t = File.ReadAllText(CheckFile)
-            If t.StartsWith(CheckKey) AndAlso t.Length = CheckKey.Length + 2 Then
-                _soundForm = Math.Clamp(AscW(t(t.Length - 2)) - 48, 0, SoundForms.Length - 1)
-                _wordForm = Math.Clamp(AscW(t(t.Length - 1)) - 48, 0, WordForms.Length - 1)
+            Dim kept = File.ReadAllText(CheckFile)
+            If kept.StartsWith(CheckKey) AndAlso kept.Length = CheckKey.Length + 2 Then
+                _soundForm = Math.Clamp(AscW(kept(kept.Length - 2)) - 48, 0, SoundForms.Length - 1)
+                _wordForm = Math.Clamp(AscW(kept(kept.Length - 1)) - 48, 0, WordForms.Length - 1)
                 Return Build(True)
             End If
         End If
-        Dim right As (Lm As Single(), Residual As Single(), Patch As Single(), Late As Single())
-        Using s = Build(False) : right = Walk(s, rows, sample, Nothing) : End Using
+        Told?.Invoke(1, 0)
+        Dim r As New Rehearsal With {.Sample = who.Length \ Wide}
+        For Each words In {"Έλα, πάμε.", "Ο Στάθης κοίταξε έξω από το παράθυρο και δεν είπε τίποτα.", "Η νύχτα έπεσε γρήγορα πάνω από το χωριό. Κανείς δεν μιλούσε, μα όλοι ήξεραν πως κάτι είχε αλλάξει για πάντα.", "Θα το δεις αύριο το πρωί."}
+            r.Rows.Add(Opening(who, words, "calm storyteller, slow pace"))
+            r.Patch.Add(New List(Of Single())) : r.Lm.Add(New List(Of Single())) : r.Residual.Add(New List(Of Single()))
+        Next
+        Using s = Build(False)
+            For i = 0 To r.Rows.Count - 1
+                Dim n = i
+                r.Play(s, {New List(Of Integer) From {i}}, True, Sub(p) Told?.Invoke(1, 0.6 * (n + p) / r.Rows.Count))
+            Next
+        End Using
+        CheckSound(r)
+        Dim slots(Lines - 1) As List(Of Integer), round = 0
+        For k = 0 To Lines - 1
+            slots(k) = If(k = 0, New List(Of Integer) From {0, 3}, If(k = 1, New List(Of Integer) From {2}, If(k = 2, New List(Of Integer) From {1, 0}, If(k Mod 3 = 0, Nothing, New List(Of Integer) From {k Mod 4, (k + 1) Mod 4}))))
+        Next
         Do
             Dim s = Build(True), good = False
             Try
-                Dim got = Walk(s, rows, sample, right)
-                Dim words = Math.Max(Far(got.Lm, right.Lm), Far(got.Residual, right.Residual)), late = Far(got.Late, right.Late), sound = Far(got.Patch, right.Patch)
-                Log.Write($"Check of the card: sound '{SoundForms(_soundForm)}' off by {sound:0.0000}; words '{WordForms(_wordForm)}' off by {words:0.0000}, later {late:0.0000}; {s.Pace}")
-                Dim soundGood = sound < 0.03, wordsGood = words < 0.03 AndAlso (late < 0.1 OrElse Not soundGood)
+                r.SoundOff.Clear() : r.WordsOff.Clear()
+                Dim from = 0.62 + 0.12 * round
+                r.Play(s, slots, False, Sub(p) Told?.Invoke(1, from + 0.12 * p))
+                round += 1
+                Log.Write($"Check of the card with a scene: sound '{SoundForms(_soundForm)}' off by {Rehearsal.Report(r.SoundOff)}; words '{WordForms(_wordForm)}' off by {Rehearsal.Report(r.WordsOff)}; {s.Pace}")
+                Dim soundGood = Rehearsal.Fine(r.SoundOff), wordsGood = Rehearsal.Fine(r.WordsOff)
                 If soundGood AndAlso wordsGood Then
                     good = True
                     Remember()
@@ -287,6 +358,27 @@ Public Class Actor
             End Try
         Loop
     End Function
+
+    ''' <summary>The part that turns patches into a wave, for several lengths.</summary>
+    Private Sub CheckSound(r As Rehearsal)
+        If Not _soundOnCard Then Return
+        Try
+            Dim all = r.Patch(2).Concat(r.Patch(1)).Concat(r.Patch(3)).ToList(), off As New List(Of String), worst = 0.0
+            Using card = Open(SoundFile, True), cpu = Open(SoundFile, False)
+                For Each n In {5, 24, 12, 30, 5}
+                    Dim some = all.Take(n).ToList(), size = ((n + SoundStep - 1) \ SoundStep) * SoundStep
+                    Dim right = Decode(cpu, some, n), got = Decode(card, some, size), f = Far(got, right)
+                    worst = Math.Max(worst, f)
+                    off.Add(f.ToString("0.0000"))
+                Next
+            End Using
+            Log.Write($"Check of the card: from patches to sound off by {String.Join(" / ", off)}")
+            If Not worst < 0.2 Then _soundOnCard = False
+        Catch ex As Exception When Fails(ex)
+            Log.Write("The sound part of the expressive voice does not run on the graphics card, using the processor", ex)
+            _soundOnCard = False
+        End Try
+    End Sub
 
     Private Sub Remember()
         Try
@@ -306,8 +398,9 @@ Public Class Actor
                 Level += 1
                 Return
             End If
-            _wordForm = Math.Min(_wordForm + 1, WordForms.Length - 1)
-            If _wordForm = WordForms.Length - 1 Then _soundForm = SoundForms.Length - 1
+            ' no half measures: the form that is right on every card, if it is not the fastest one
+            _wordForm = WordForms.Length - 1
+            _soundForm = SoundForms.Length - 1
             Log.Write($"Too many lines can't be understood; the card goes on with sound '{SoundForms(_soundForm)}' and words '{WordForms(_wordForm)}'")
             Remember()
             Level += 1
@@ -319,12 +412,13 @@ Public Class Actor
         End SyncLock
     End Sub
 
-    Private Function ThePump(rows As Single(), sample As Integer) As Pump
+    Private Function ThePump(who As Single()) As Pump
         SyncLock _gate
             If _gone Then Throw New OperationCanceledException()
             If _pump IsNot Nothing Then Return _pump
             Dim clock = Stopwatch.StartNew()
-            _pump = New Pump(If(_onCard, Checked(rows, sample), Build(False)))
+            Told?.Invoke(0, 0)
+            _pump = New Pump(If(_onCard, Checked(who), Build(False)))
             _shown?.Dispose()
             _shown = InUse.Add("VoxCPM2", _onCard)
             Log.Write($"The expressive voice opened in {clock.Elapsed.TotalSeconds:0} s on {If(_onCard, _gpu.Name, "the processor")}, {If(_onCard, Lines, 1)} lines at a time")
@@ -368,7 +462,7 @@ Public Class Actor
                 Try
                     If _sound Is Nothing Then _sound = Open(SoundFile, True)
                     size = ((found.Count + SoundStep - 1) \ SoundStep) * SoundStep
-                    wave = Decode(found, size)
+                    wave = Decode(_sound, found, size)
                     If Not wave.All(Function(x) Single.IsFinite(x)) Then Throw New InvalidDataException("unusable numbers")
                 Catch ex As Exception When Fails(ex) OrElse TypeOf ex Is InvalidDataException
                     Log.Write("The sound part of the expressive voice does not run on the graphics card, using the processor", ex)
@@ -379,7 +473,7 @@ Public Class Actor
             End If
             If wave Is Nothing Then
                 If _sound Is Nothing Then _sound = Open(SoundFile, False)
-                wave = Decode(found, found.Count)
+                wave = Decode(_sound, found, found.Count)
             End If
             Sound_ += clock.Elapsed.TotalSeconds
             Weigh(clock.Elapsed.TotalSeconds / (found.Count * PerPatch / CDbl(Rate)), size)
@@ -387,14 +481,14 @@ Public Class Actor
         End SyncLock
     End Function
 
-    Private Function Decode(found As List(Of Single()), patches As Integer) As Single()
+    Private Shared Function Decode(m As InferenceSession, found As List(Of Single()), patches As Integer) As Single()
         Dim n = 4 * patches, x(64 * n - 1) As Single
         For k = 0 To found.Count - 1
             For i = 0 To 3
                 For c = 0 To 63 : x(c * n + 4 * k + i) = found(k)(i * 64 + c) : Next
             Next
         Next
-        Using r = _sound.Run({NamedOnnxValue.CreateFromTensor("latents", New DenseTensor(Of Single)(x, {1, 64, n}))}) : Return r.First().AsTensor(Of Single)().ToArray() : End Using
+        Using r = m.Run({NamedOnnxValue.CreateFromTensor("latents", New DenseTensor(Of Single)(x, {1, 64, n}))}) : Return r.First().AsTensor(Of Single)().ToArray() : End Using
     End Function
 
     ' Not every card is faster at this part than the processor. When the card is not clearly fast, the processor gets the next
@@ -479,6 +573,8 @@ Public Class Actor
         Public At As Integer
         ''' <summary>The model said that the line ends with the next patch.</summary>
         Public Last As Boolean
+        ''' <summary>Hears how much of the line is done; about how many patches it will have.</summary>
+        Public Moved As Action(Of Double), Expected As Double, Steps As Integer
 
         Public Sub New(rows_ As Single(), sample_ As Integer, person_ As String, guide_ As Double, seed As Integer, limit_ As Integer, ct_ As CancellationToken)
             Rows = rows_
@@ -578,6 +674,8 @@ Public Class Actor
                             End If
                         End If
                         l.Last = _card.Ends(2 * s + 1) > _card.Ends(2 * s)
+                        l.Steps += 1
+                        l.Moved?.Invoke(Math.Min(0.97, l.Steps / (l.Steps + Math.Max(0, l.Length - l.At) / _card.Take + Math.Max(0, l.Expected - l.Found.Count))))
                     Next
                     Busy += clock.Elapsed.TotalSeconds
                 Loop
@@ -715,8 +813,11 @@ Public Class Stepper
         Array.Clear(s.Given) : Array.Clear(s.Speaks) : Array.Clear(s.Sound) : Array.Clear(s.Last) : Array.Clear(s.Write) : Array.Clear(s.Hot)
         Array.Fill(s.Mask, -10000.0F)
         _speaking = False
+        ' places that do not speak start from nothing: what they find must not pile up from step to step
+        Array.Clear(_noise)
         For n = 0 To Lines - 1
             Dim l = places(n), at = If(l Is Nothing, Room - Take, l.At), count = 1
+            If l Is Nothing Then Array.Clear(_before, n * PatchSize, PatchSize) : Array.Clear(_lm, n * Wide, Wide) : Array.Clear(_residual, n * Wide, Wide)
             If l IsNot Nothing Then
                 _guide(n) = CSng(l.Guide)
                 If at < l.Length Then
@@ -748,13 +849,14 @@ Public Class Stepper
         Return If(residual, _residual, _lm).ToArray()
     End Function
 
-    ''' <summary>The same state for every line.</summary>
-    Friend Sub SetState(lm As Single(), residual As Single())
-        For k = 0 To Lines - 1
-            Array.Copy(lm, 0, _lm, k * Wide, Wide)
-            Array.Copy(residual, 0, _residual, k * Wide, Wide)
-        Next
+    ''' <summary>The right numbers for one of the lines.</summary>
+    Friend Sub SetState(place As Integer, lm As Single(), residual As Single())
+        Array.Copy(lm, 0, _lm, place * Wide, Wide)
+        Array.Copy(residual, 0, _residual, place * Wide, Wide)
     End Sub
+
+    ''' <summary>Runs when the patches are found and before the language part reads them.</summary>
+    Friend Property Between As Action
 
     ''' <summary>For tests: spoils the numbers of the first forms of the model, like a card that is not exact.</summary>
     Public Shared Property Spoil As Double
@@ -768,6 +870,7 @@ Public Class Stepper
                 If k > 0 Then Array.Copy(Patches, _noise, _noise.Length)
                 _sound.Run(_run, names, values, result, out)
             Next
+            Between?.Invoke()
             _patch.Run(_run, result, out, {"word"}.ToList(), {_wordValue}.ToList())
             _soundTime += clock.Elapsed.TotalMilliseconds
             _soundSteps += 1

@@ -183,7 +183,16 @@ Public Class Stage
         If bad Then _actor.StepDown(level)
     End Sub
 
-    Public Function Play(p As Piece, seed As Integer, ct As CancellationToken) As Single()
+    ''' <summary>Hears what the voice is preparing: 0 opening, 1 checking the card, and how much of it is done.</summary>
+    Public WriteOnly Property Told As Action(Of Integer, Double)
+        Set(value As Action(Of Integer, Double))
+            _actor.Told = value
+        End Set
+    End Property
+    Private _shownWords As Integer
+
+    ''' <param name="moved">Hears which try it is and how much of it is done.</param>
+    Public Function Play(p As Piece, seed As Integer, ct As CancellationToken, Optional moved As Action(Of Integer, Double) = Nothing) As Single()
         SyncLock _meeting
             If Not _actor.Knows(p.Voice) Then
                 _actor.Meet(p.Voice, Sample(p.Voice, p.Text))
@@ -196,14 +205,17 @@ Public Class Stage
             If i = 2 AndAlso bestMark >= Fair Then Exit For
             If i > 0 Then again += 1
             ct.ThrowIfCancellationRequested()
-            Dim level = _actor.Level
-            Dim s = _actor.Speak(p.Text, _lang, p.Voice, p.How, seed + i * 7919, ct)
+            Dim level = _actor.Level, attempt = again
+            Dim s = _actor.Speak(p.Text, _lang, p.Voice, p.How, seed + i * 7919, ct, If(moved Is Nothing, Nothing, New Action(Of Double)(Sub(f As Double) moved(attempt, f))))
             Dim seconds = s.Length / CDbl(Actor.Rate), mark = 0.0
             If s.Length > 0 AndAlso seconds < 3 + p.Text.Length * 0.16 Then
                 If _ear Is Nothing Then Return Louder(s, p.Gain)
-                mark = Ear.Match(wanted, Ear.Sound(_ear.Hear(s, Actor.Rate, _lang, ct), _greek))
+                Dim heard = _ear.Hear(s, Actor.Rate, _lang, ct)
+                mark = Ear.Match(wanted, Ear.Sound(heard, _greek))
+                If mark < Poor AndAlso Interlocked.Increment(_shownWords) <= 12 Then Log.Write($"Mark {mark:0.00}, {seconds:0.0} s, seed {seed + i * 7919}: '{p.Text}' was heard as '{heard}'")
                 If Rushed(p, seconds) Then mark -= 0.09
             End If
+            If mark = 0 AndAlso seconds >= 3 + p.Text.Length * 0.16 AndAlso Interlocked.Increment(_shownWords) <= 12 Then Log.Write($"{seconds:0.0} s is too long for this: '{p.Text}'")
             Doubt(mark, level)
             If mark < Good AndAlso _actor.Level <> level Then
                 ' the model has changed since: this line starts again

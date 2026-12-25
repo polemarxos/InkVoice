@@ -66,6 +66,7 @@ Public Class DirectionDialog
     Private ReadOnly _teller As CastMember
     Private ReadOnly _chapter As New Choice, _who As New Choice, _mood As New Choice, _level As New Choice, _voice As New Choice
     Private ReadOnly _people As New CastList, _lines As New ActList
+    Private ReadOnly _hintBar As New ThinBar
     Private ReadOnly _hint As Label, _none As Label, _countHead As Label
     Private ReadOnly _hear, _hearVoice, _rename, _rest As Btn
     Private _filling As Boolean
@@ -110,7 +111,9 @@ Public Class DirectionDialog
         Place(_level, 656, 468, 140, 36)
         _hear = Place(New Btn(Lang.T("Άκουσε", "Listen"), "play"), 0, 468, 0, 36)
         _hear.Left = Dip(936) - _hear.Width
-        _hint = AddLabel(Lang.T("Διάλεξε μία ή περισσότερες γραμμές (με Shift ή Ctrl) και άλλαξε ποιος μιλάει και πώς.", "Choose one or more lines (with Shift or Ctrl) and change who speaks and how."), 290, 514, 646, 40, True, 9)
+        _hint = AddLabel(Lang.T("Διάλεξε μία ή περισσότερες γραμμές (με Shift ή Ctrl) και άλλαξε ποιος μιλάει και πώς.", "Choose one or more lines (with Shift or Ctrl) and change who speaks and how."), 290, 510, 646, 34, True, 9)
+        Place(_hintBar, 290, 550, 646, 6)
+        _hintBar.Visible = False
         For Each m In Moods.All : _mood.Add(m.Id, Moods.Name(m.Id)) : Next
         For i = 1 To 5 : _level.Add(i.ToString(), LevelName(i)) : Next
 
@@ -160,8 +163,11 @@ Public Class DirectionDialog
         Return If(_people.SelectedIndex < 0, _teller, DirectCast(_people.Items(_people.SelectedIndex), CastMember))
     End Function
 
-    Public Sub Hint(text As String)
-        _hint.Text = text
+    ''' <param name="share">For the bar; not a number hides it.</param>
+    Public Sub Hint(text As String, share As Double)
+        If _hint.Text <> text Then _hint.Text = text
+        _hintBar.Visible = Not Double.IsNaN(share)
+        If _hintBar.Visible Then _hintBar.Share = share
     End Sub
 
     ' ---------- showing ----------
