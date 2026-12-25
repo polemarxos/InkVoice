@@ -840,17 +840,33 @@ Public Class MainForm
         _playing = b
         b.IconName = "stop" : b.Invalidate()
         Try
+            If live Then
+                ' all lines are prepared together, and the first is heard as soon as it is ready
+                Dim lines = Await Task.Run(Function()
+                                               Dim s = _work.Preview(language, book), res As New List(Of Task(Of Byte())), letters = 0
+                                               For Each piece In New Script(language, book, say, scanned).LivePieces(scene, False, If(narrator, o.Voice), cast)
+                                                   Dim p = piece
+                                                   res.Add(Task.Factory.StartNew(Function() Paced(s.Play(p, 7, ct).Concat(New Single(CInt(p.Pause * o.Pauses * Actor.Rate) - 1) {}).ToArray(), o.Speed, ct), ct, TaskCreationOptions.LongRunning, TaskScheduler.Default))
+                                                   letters += p.Text.Length
+                                                   If letters > 450 OrElse res.Count >= s.Together Then Exit For
+                                               Next
+                                               Return res
+                                           End Function)
+                For Each l In lines
+                    Dim part = Await l
+                    If turn <> _playTurn OrElse IsDisposed Then Return
+                    Hint("")
+                    _player?.Dispose()
+                    _player = New SoundPlayer(New MemoryStream(part))
+                    _player.Play()
+                    Played += 1
+                    Await Task.Delay(TimeSpan.FromSeconds((part.Length - 44) / (2.0 * BitConverter.ToInt32(part, 24)) + 0.05), ct)
+                    If turn <> _playTurn OrElse IsDisposed Then Return
+                Next
+                StopSound()
+                Return
+            End If
             Dim wave = Await Task.Run(Function()
-                                          If live Then
-                                              Dim s = _work.Preview(language, book), heard As New List(Of Single)
-                                              For Each p In New Script(language, book, say, scanned).LivePieces(scene, False, If(narrator, o.Voice), cast)
-                                                  If turn <> _playTurn Then Return Nothing
-                                                  heard.AddRange(s.Play(p, 7, ct))
-                                                  heard.AddRange(New Single(CInt(p.Pause * o.Pauses * Actor.Rate) - 1) {})
-                                                  If heard.Count > Actor.Rate * 30 Then Exit For
-                                              Next
-                                              Return Paced(heard.ToArray(), o.Speed, ct)
-                                          End If
                                           Dim v = _work.GetVoice(), all As New List(Of Single)
                                           For Each p In New Script(language, book, say, scanned).Pieces(New Chapter With {.Text = text.Replace(vbCrLf, vbLf)}, False)
                                               If turn <> _playTurn Then Return Nothing
@@ -863,7 +879,6 @@ Public Class MainForm
             If turn <> _playTurn OrElse wave Is Nothing OrElse IsDisposed Then Return
             _player = New SoundPlayer(New MemoryStream(wave))
             _player.Play()
-            If live Then Hint("")
             Await Task.Delay(TimeSpan.FromSeconds((wave.Length - 44) / (2.0 * BitConverter.ToInt32(wave, 24)) + 0.3))
             If turn = _playTurn AndAlso Not IsDisposed Then StopSound()
         Catch ex As OperationCanceledException
@@ -1044,6 +1059,10 @@ Public Class MainForm
 
     ' ---------- for the self-test ----------
 
+    Friend Property Played As Integer
+    Friend Sub TestListen()
+        ListenHere()
+    End Sub
     Friend Sub TestStart()
         _work.Make(_work.Startable())
     End Sub

@@ -73,6 +73,7 @@ Public Module Tester
                                    End Sub)
                 While Not run.IsCompleted : Wait(200) : End While
                 run.GetAwaiter().GetResult()
+                ListenLive()
             Catch ex As Exception
                 Say(False, "live narration: " & ex.ToString())
             End Try
@@ -144,13 +145,14 @@ Public Module Tester
         Next
         ' everything has to run on the card: a part that falls back to the processor costs a trip there and back
         For Each m In cardParts
-            Dim f = m.EndProfiling()
-            Using doc = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(f))
+            Dim f = m.EndProfiling(), text As Byte()
+            Using st As New FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite Or FileShare.Delete), copy As New MemoryStream : st.CopyTo(copy) : text = copy.ToArray() : End Using
+            Using doc = System.Text.Json.JsonDocument.Parse(text)
                 Dim nodes = doc.RootElement.EnumerateArray().Where(Function(e) e.GetProperty("cat").GetString() = "Node" AndAlso e.GetProperty("name").GetString().EndsWith("_kernel_time")).Select(
                     Function(e) (Where:=e.GetProperty("args").GetProperty("provider").GetString(), Op:=e.GetProperty("args").GetProperty("op_name").GetString())).ToList()
                 For Each g In nodes.GroupBy(Function(n) n.Where) : Say(True, $"{Path.GetFileName(f)}: {g.Key} {g.Count()} nodes: {String.Join(", ", g.GroupBy(Function(n) n.Op).OrderByDescending(Function(o) o.Count()).Take(8).Select(Function(o) o.Key & " " & o.Count()))}") : Next
             End Using
-            File.Delete(f)
+            Try : File.Delete(f) : Catch ex As IOException : End Try
         Next
         runs(0).Dispose() : runs(1).Dispose()
     End Sub
@@ -175,6 +177,29 @@ Public Module Tester
         Dim off = Enumerable.Range(0, waves(0).Length).Max(Function(q) Math.Abs(waves(0)(q) - waves(1)(q)))
         Say(off < 0.05, $"sound part of the card is off by {off:0.000}")
         Steps(dir)
+    End Sub
+
+    ''' <summary>The Listen button with the live voice: the first line has to be heard soon, and the rest after it.</summary>
+    Private Sub ListenLive()
+        Dim book = Path.Combine(_out, "Δοκιμή ακρόασης.txt")
+        File.WriteAllText(book, "Η πόρτα άνοιξε αργά." & vbLf & vbLf & "Κανείς δεν μίλησε. Ο Στάθης κοίταξε τη θάλασσα.")
+        Dim settings As New AppSettings With {.SaveFolder = Path.Combine(_out, "live")}
+        settings.Make.Live = True
+        Dim work As New Worker(settings, New List(Of Job))
+        Using f As New MainForm(settings, work)
+            f.Show()
+            f.AddFiles({book})
+            Say(Until(Function() work.Jobs.Count = 1 AndAlso work.Jobs(0).State = JobState.Ready, 60), "the book for listening is open")
+            f.TestSelect(0)
+            Dim watch = Stopwatch.StartNew()
+            f.TestListen()
+            Dim first = Until(Function() f.Played >= 1, 900), soon = watch.Elapsed.TotalSeconds
+            Dim again = Until(Function() f.Played >= 2, 900)
+            Say(first AndAlso again, $"Listen with the live voice: first line after {soon:0} s, {f.Played} lines after {watch.Elapsed.TotalSeconds:0} s")
+            f.TestListen()
+            Wait(500)
+            Say(Until(Function() work.Release(), 120), "Listen stops")
+        End Using
     End Sub
 
     ''' <summary>A very small book through the whole of live narration. Needs the big downloads, so it is not part of the usual test.</summary>

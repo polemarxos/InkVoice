@@ -765,6 +765,7 @@ Public Class Stepper
             _patch.Run(_run, result, out, {"word"}.ToList(), {_wordValue}.ToList())
             _soundTime += clock.Elapsed.TotalMilliseconds
             _soundSteps += 1
+            If _soundSteps = 1 AndAlso Not _warmSound Then _warmSound = True : _soundTime = 0 : _soundSteps = 0
             clock.Restart()
         End If
         Dim small = _s.Values.Append(New KeyValuePair(Of String, OrtValue)("word", _wordValue)).ToList()
@@ -775,7 +776,7 @@ Public Class Stepper
         ' the first steps include the preparation of the card
         _wordTime += clock.Elapsed.TotalMilliseconds
         _wordSteps += 1
-        If _wordSteps = 10 AndAlso Not _warm Then _warm = True : _soundTime = 0 : _wordTime = 0 : _soundSteps = 0 : _wordSteps = 0
+        If _wordSteps = 3 AndAlso Not _warm Then _warm = True : _wordTime = 0 : _wordSteps = 0
         Array.Copy(_lmNext, _lm, _lm.Length)
         Array.Copy(_residualNext, _residual, _residual.Length)
         If Spoil > 0 AndAlso _half Then
@@ -783,7 +784,7 @@ Public Class Stepper
         End If
     End Sub
 
-    Private _soundTime, _wordTime As Double, _soundSteps, _wordSteps As Integer, _warm As Boolean
+    Private _soundTime, _wordTime As Double, _soundSteps, _wordSteps As Integer, _warm, _warmSound As Boolean
 
     Public ReadOnly Property Pace As String
         Get
